@@ -720,7 +720,7 @@ function ns.OpenCurrentDungeonLoot()
     end
     local inside, kind = IsInInstance()
     if not inside or (kind ~= "party" and kind ~= "raid") then
-        print("RainonUI: ПКМ открывает добычу внутри подземелья.")
+        print("RainonUI: окно добычи доступно внутри подземелья.")
         return
     end
     local dungeon = CurrentLootDungeon(journal)

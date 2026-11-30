@@ -151,6 +151,8 @@ function ns.SetUIFontChoice(choice)
     end
     if ns.RefreshBattleTimerLayout then ns.RefreshBattleTimerLayout() end
     if ns.RefreshActivityReminderLayout then ns.RefreshActivityReminderLayout() end
+    local notice = _G.RainonUIForeverUpdateNotice
+    if notice and notice:IsShown() then notice:LayoutNotice() end
 end
 
 local tooltipFonts = setmetatable({}, { __mode = "k" })
@@ -247,6 +249,90 @@ local function AddMinimapBinding(binding, description)
     GameTooltip:AddDoubleLine("|cff01b0e3" .. binding .. "|r", "|cfffbfdfe" .. description .. "|r")
 end
 
+ns.MinimapGestures = {
+    { "LeftButton", "ЛКМ", "settings" },
+    { "RightButton", "ПКМ", "dungeon" },
+    { "MiddleButton", "Нажатие колеса" },
+    { "Shift-LeftButton", "Shift + ЛКМ", "catalog" },
+    { "Shift-RightButton", "Shift + ПКМ", "tab:itemNotes" },
+    { "Alt-LeftButton", "Alt + ЛКМ", "battleJournal" },
+    { "Alt-RightButton", "Alt + ПКМ", "lootTests" },
+}
+
+local defaultMinimapActions = {}
+for _, gesture in ipairs(ns.MinimapGestures) do
+    defaultMinimapActions[gesture[1]] = gesture[3]
+end
+
+local minimapWindows = {
+    { key = "dungeon", title = "Добыча текущего подземелья", handler = "OpenCurrentDungeonLoot" },
+    { key = "catalog", title = "Добыча всех подземелий", handler = "ToggleDungeonLootCatalog",
+        feature = "dungeonLootCatalog" },
+    { key = "battleJournal", title = "Журнал полей боя", handler = "OpenBattleJournal", feature = "pvp" },
+    { key = "lootTests", title = "Тестовые окна", handler = "OpenLootTests" },
+}
+
+function ns.GetMinimapActions()
+    local actions = {
+        { key = "none", title = "Не назначено" },
+        { key = "settings", title = "Настройки", run = ns.ToggleOptions },
+    }
+    for _, tab in ipairs(ns.GetOptionsTabs()) do
+        local key = tab.key
+        actions[#actions + 1] = { key = "tab:" .. key, title = tab.title,
+            run = ns.IsOptionsTabEnabled(tab) and function() ns.ToggleOptions(key) end or nil }
+    end
+    for _, window in ipairs(minimapWindows) do
+        local run = ns[window.handler]
+        if run then
+            actions[#actions + 1] = { key = window.key, title = window.title,
+                run = (not window.feature or ns.Enabled(window.feature)) and run or nil }
+        end
+    end
+    return actions
+end
+
+local function SavedMinimapAction(gesture)
+    local bindings = ns.db.minimapBindings
+    local action = type(bindings) == "table" and bindings[gesture]
+    if type(action) == "string" then return action end
+end
+
+function ns.GetMinimapBinding(gesture)
+    local saved = SavedMinimapAction(gesture)
+    if saved then return saved end
+    local default = defaultMinimapActions[gesture]
+    if default == "lootTests" and not ns.OpenLootTests then return "none" end
+    return default or "none"
+end
+
+function ns.SetMinimapBinding(gesture, action)
+    local bindings = ns.db.minimapBindings
+    if type(bindings) ~= "table" then bindings = {}; ns.db.minimapBindings = bindings end
+    bindings[gesture] = action
+end
+
+local function MinimapActionMap()
+    local map = {}
+    for _, action in ipairs(ns.GetMinimapActions()) do map[action.key] = action end
+    return map
+end
+
+local function SelectMinimapBinding(actions, button, shift, alt)
+    if shift then
+        local gesture = "Shift-" .. button
+        local saved = SavedMinimapAction(gesture)
+        if saved then return saved end
+        local key = defaultMinimapActions[gesture]
+        local action = actions[key]
+        if action and action.run then return key end
+    end
+    if alt then
+        return ns.GetMinimapBinding("Alt-" .. button)
+    end
+    return ns.GetMinimapBinding(button)
+end
+
 local function UpdateMinimapButton()
     if minimapButton then minimapButton:SetShown(ns.Enabled("minimap")) end
 end
@@ -261,7 +347,7 @@ local function CreateMinimapButton()
     button:SetSize(31, 31)
     button:SetFrameStrata("MEDIUM")
     button:SetFrameLevel(Minimap:GetFrameLevel() + 8)
-    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
     button:RegisterForDrag("LeftButton")
     button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
 
@@ -300,34 +386,35 @@ local function CreateMinimapButton()
         Place()
     end
 
-    button:SetScript("OnClick", function(self, mouseButton)
+    local leftPressedAt, wasDragged
+    button:SetScript("OnMouseDown", function(_, mouseButton)
         if mouseButton == "LeftButton" then
-            if InCombatLockdown() then
-                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-                ns.PrintCombatMessage("Сначала закончи бой.", true)
-                return
-            end
-            if ns.ToggleDungeonLootCatalog and ns.Enabled("dungeonLootCatalog") and IsShiftKeyDown() then
-                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-                ns.ToggleDungeonLootCatalog()
-            elseif ns.OpenBattleJournal and IsAltKeyDown() then
-                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-                if ns.Enabled("pvp") then ns.OpenBattleJournal() end
-            else
-                ns.ToggleOptions()
-            end
+            leftPressedAt, wasDragged = GetTime(), false
+        end
+    end)
+    button:SetScript("OnClick", function(self, mouseButton)
+        if mouseButton == "LeftButton" and (wasDragged or (leftPressedAt and GetTime() - leftPressedAt >= 0.35)) then
             return
         end
+        if mouseButton == "MiddleButton" and IsModifierKeyDown() then return end
         if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-        if ns.ItemNotesTab and ns.Enabled("itemNotes") and IsShiftKeyDown() then
-            ns.ToggleOptions("itemNotes")
-        elseif ns.OpenLootTests and IsAltKeyDown() then
-            ns.OpenLootTests()
-        elseif ns.OpenCurrentDungeonLoot then
-            ns.OpenCurrentDungeonLoot()
+        if mouseButton == "LeftButton" and InCombatLockdown() then
+            ns.PrintCombatMessage("Сначала закончи бой.", true)
+            return
+        end
+        local actions = MinimapActionMap()
+        local key = SelectMinimapBinding(actions, mouseButton, IsShiftKeyDown(), IsAltKeyDown())
+        local action = actions[key]
+        if action and action.run then
+            if (key == "catalog" or key == "battleJournal") and InCombatLockdown() then
+                ns.PrintCombatMessage("Сначала закончи бой.", true)
+            else
+                action.run()
+            end
         end
     end)
     button:SetScript("OnDragStart", function(self)
+        wasDragged = true
         GameTooltip:Hide()
         self:SetScript("OnUpdate", FollowCursor)
     end)
@@ -337,17 +424,10 @@ local function CreateMinimapButton()
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
         GameTooltip:SetText("RainonUI - Forever")
-        AddMinimapBinding("ЛКМ", "Открыть настройки")
-        if ns.OpenCurrentDungeonLoot then AddMinimapBinding("ПКМ", "Добыча текущего подземелья") end
-        if ns.ItemNotesTab and ns.Enabled("itemNotes") then
-            AddMinimapBinding("Shift + ПКМ", ns.ItemNotesTab.title)
-        end
-        if ns.OpenBattleJournal and ns.Enabled("pvp") then
-            AddMinimapBinding("Alt + ЛКМ", "Журнал полей боя")
-        end
-        if ns.OpenLootTests then AddMinimapBinding("Alt + ПКМ", "Тестовые окна") end
-        if ns.ToggleDungeonLootCatalog and ns.Enabled("dungeonLootCatalog") then
-            AddMinimapBinding("Shift + ЛКМ", "Добыча всех подземелий")
+        local actions = MinimapActionMap()
+        for _, gesture in ipairs(ns.MinimapGestures) do
+            local action = actions[ns.GetMinimapBinding(gesture[1])]
+            if action and action.run then AddMinimapBinding(gesture[2], action.title) end
         end
         AddMinimapBinding("Перетаскивание", "Переместить значок")
         ns.StyleTooltipLines(GameTooltip)

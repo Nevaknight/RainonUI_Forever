@@ -266,7 +266,6 @@ local function CheckMarkAlerts()
         local key = field.mark
         local amount = MarkCount(field)
         if amount and amount ~= lastMarks[map] then
-            local previous = lastMarks[map]
             lastMarks[map] = amount
             if amount >= 25 then
                 ClearReminder(key, true)
@@ -276,8 +275,19 @@ local function CheckMarkAlerts()
                 if notice then notice.box:Hide() end
                 if amount < 20 then
                     ClearReminder(key, true)
-                elseif not shown[key] and (not previous or previous < 20) then
-                    QueueReminder(PvPAlert(key, MarkIcon(field), 1, amount))
+                else
+                    local alert = PvPAlert(key, MarkIcon(field), 1, amount)
+                    if showing and showing.key == key and not showing.preview then
+                        showing = alert
+                        WriteReminder(reminder, reminderLabel, alert)
+                    elseif not shown[key] then
+                        QueueReminder(alert)
+                    else
+                        -- A preview can temporarily return a visible warning to the queue.
+                        for i, queued in ipairs(reminderQueue) do
+                            if queued.key == key then reminderQueue[i] = alert; break end
+                        end
+                    end
                 end
             end
         end
@@ -537,7 +547,7 @@ end
 
 ns.AddSetting("battleLog", "Записывать поля боя", SyncBattle, false, "pvp", {
     wrapTitle = true, icon = "Interface\\Icons\\INV_Misc_Book_11",
-    tooltip = "Alt + ЛКМ по значку RainonUI открывает журнал полей боя.",
+    tooltip = "Журнал можно назначить на клик по значку у миникарты.",
 })
 ns.AddSetting("pvpRankPanel", "Панель ранга PvP", function()
     if refreshJournal then refreshJournal() end
@@ -643,11 +653,15 @@ end
 
 ns.AddSetting("pvp", "ПвП функции", ApplyPvPSetting, false, "general", {
     icon = allianceIcon,
-    tooltip = "При выключении скрывает вкладку и отключает таймеры, озвучку, запись боёв, предупреждения и автодиалог.",
+    tooltip = "При выключении скрывает вкладку и отключает таймеры, озвучку, запись боёв, анонсы, предупреждения и автодиалог.",
 })
 ns.tabsAfterGeneral = ns.tabsAfterGeneral or {}
 table.insert(ns.tabsAfterGeneral, {
-    key = "pvp", title = "PvP", icon = allianceIcon, columns = 1, toggle = true,
+    key = "pvp", title = "PvP", columns = 1, toggle = true,
+    icon = function()
+        local faction = UnitFactionGroup("player") == "Alliance" and "Alliance" or "Horde"
+        return "Interface/ICONS/INV_SideTab_Honor_" .. faction .. "_c60"
+    end,
     afterSettings = ns.BuildBattleVoiceOptions,
 })
 ns.On("PLAYER_ENTERING_WORLD", SyncBattle)

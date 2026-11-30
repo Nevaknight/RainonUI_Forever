@@ -8,6 +8,18 @@ local tabs = {
     { key = "macros", title = "Макросы", icon = "Interface\\Icons\\ClassIcon_Paladin" },
 }
 
+function ns.GetOptionsTabs()
+    local list = { tabs[1] }
+    for _, entry in ipairs(ns.tabsAfterGeneral or {}) do list[#list + 1] = entry end
+    for index = 2, #tabs do list[#list + 1] = tabs[index] end
+    if ns.ItemNotesTab then list[#list + 1] = ns.ItemNotesTab end
+    return list
+end
+
+function ns.IsOptionsTabEnabled(entry)
+    return (not entry.toggle or ns.Enabled(entry.key)) and (not entry.feature or ns.Enabled(entry.feature))
+end
+
 local entryStyles = {
     minimap = { icon = "Interface\\Icons\\INV_Misc_Map_01" },
     reload = { title = "Кнопка перезагрузки", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01" },
@@ -22,18 +34,19 @@ local entryStyles = {
     dungeonLootWindow = { title = "Добыча", detail = "Окно в подземелье", icon = "Interface\\Icons\\INV_Misc_Key_10",
         tooltip = "Открывает список добычи при входе в подземелье." },
     dungeonLootCatalog = { title = "Добыча", detail = "Все подземелья", icon = "Interface\\Icons\\INV_Misc_Book_11",
-        tooltip = "Shift + ЛКМ по значку RainonUI у миникарты открывает каталог добычи.\nБаза рейтинга берётся с сайта https://wowtbc.gg/" },
+        tooltip = "Каталог можно назначить на клик по значку у миникарты.\nБаза рейтинга берётся с сайта https://wowtbc.gg/" },
     updateNotice = { icon = "Interface\\Icons\\INV_Scroll_03",
         tooltip = "Показывает окно обновлений аддона при заходе в игру" },
     confirmBoESale = { title = "Продажа вещей", detail = "С подтверждением", icon = 133784,
         tooltip = "Спрашивает перед продажей торговцу предмета, который станет персональным при надевании." },
     itemNotes = { title = "Личные подсказки", detail = "Предметы и заклинания", icon = 134331,
-        tooltip = "Shift + ПКМ по значку RainonUI у миникарты открывает вкладку." },
+        tooltip = "Вкладку можно назначить на клик по значку у миникарты." },
 }
 
 local ink = { 0.19, 0.10, 0.035 }
 local columnWidth, columnStep = 222, 242
 local firstRow, rowStep = -75, 68
+local settingsScrollTop = -60
 
 local function BookText(parent, font, text)
     local label = ns.CreateText(parent, nil, "OVERLAY", font)
@@ -145,7 +158,7 @@ local function MakeTab(window, entry)
     local icon = tab:CreateTexture(nil, "ARTWORK")
     icon:SetSize(32, 32)
     icon:SetPoint("BOTTOM", -1, 1)
-    icon:SetTexture(entry.icon)
+    icon:SetTexture(type(entry.icon) == "function" and entry.icon() or entry.icon)
 
     local border = tab:CreateTexture(nil, "ARTWORK", nil, -1)
     border:SetAtlas("spellbook-Tab-Frame-C60", true)
@@ -177,6 +190,69 @@ local function SettingsDropdown(page, anchor, y)
     return dropdown
 end
 
+local function BuildSettingsScroll(page)
+    local scroll = CreateFrame("ScrollFrame", nil, page, "ScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 0, settingsScrollTop)
+    scroll:SetPoint("BOTTOMRIGHT")
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(columnStep + columnWidth, 1)
+    scroll:SetScrollChild(content)
+    scroll:HookScript("OnSizeChanged", function(_, width)
+        content:SetWidth(math.max(1, width))
+    end)
+    scroll:HookScript("OnScrollRangeChanged", function(self)
+        local range = self:GetVerticalScrollRange()
+        self.ScrollBar:SetShown(range > 0)
+        if self:GetVerticalScroll() > range then self:SetVerticalScroll(range) end
+    end)
+    return content
+end
+
+local function BuildMinimapBindings(content, y)
+    local heading = BookText(content, "SystemFont_Large", "Клики по значку")
+    heading:SetPoint("TOPLEFT", 0, y)
+    local reset = ns.CreateTextButton(content, "UIPanelButtonTemplate")
+    reset:SetSize(122, 23)
+    reset:SetPoint("TOPLEFT", columnStep + 92, y + 3)
+    reset:SetText("По умолчанию")
+
+    local dropdowns = {}
+    local function UpdateLabel(dropdown, key)
+        local chosen = ns.GetMinimapBinding(key)
+        for _, action in ipairs(ns.GetMinimapActions()) do
+            if action.key == chosen then
+                dropdown:OverrideText(action.title)
+                return
+            end
+        end
+        dropdown:OverrideText("Недоступно")
+    end
+    reset:SetScript("OnClick", function()
+        ns.db.minimapBindings = nil
+        for key, dropdown in pairs(dropdowns) do UpdateLabel(dropdown, key) end
+    end)
+    y = y - 32
+    for _, gesture in ipairs(ns.MinimapGestures) do
+        local key, name = gesture[1], gesture[2]
+        local dropdown = SettingsDropdown(content, content, y)
+        local label = BookText(content, "SystemFont_Med1", name)
+        label:SetPoint("TOPLEFT", 0, y - 5)
+        ns.SetupTextMenu(dropdown, function(_, menu)
+            for _, action in ipairs(ns.GetMinimapActions()) do
+                local id = action.key
+                menu:CreateRadio(action.title, function() return ns.GetMinimapBinding(key) == id end, function()
+                    ns.SetMinimapBinding(key, id)
+                    UpdateLabel(dropdown, key)
+                end)
+            end
+        end)
+        dropdowns[key] = dropdown
+        UpdateLabel(dropdown, key)
+        y = y - 31
+    end
+    content:SetHeight(-y + 6)
+end
+
 function ns.BuildBattleVoiceOptions(page, bookText, y)
     local heading = bookText(page, "SystemFont_Large", "Озвучка")
     heading:SetPoint("TOPLEFT", 0, y)
@@ -195,7 +271,7 @@ function ns.BuildBattleVoiceOptions(page, bookText, y)
                 end)
                 for _, event in ipairs(battlefield.events) do
                     local key = event
-                    local available = ns.BattleVoiceAvailable(side, key)
+                    local available = ns.BattleVoiceAvailable(side, key, map)
                     local title = ns.BattleVoiceOptions[key]
                     local option = submenu:CreateCheckbox(available and title or (title .. " (позже)"), function()
                         return ns.BattleVoiceEnabled(side, key, map)
@@ -208,6 +284,7 @@ function ns.BuildBattleVoiceOptions(page, bookText, y)
         end
     end)
     dropdown:OverrideText("Выбрать звуки")
+    return y - 43
 end
 
 local function FlightSoundOptions(page, check)
@@ -597,36 +674,50 @@ end
 
 function ns.BuildUpdateNotice(sections, option)
     local window = CreateBookWindow("RainonUIForeverUpdateNotice", 480, 300)
+    window:SetTitle("Новые функции")
     local titleText = window.TitleContainer.TitleText
     titleText:ClearAllPoints()
     titleText:SetPoint("TOP", window, "TOP", 0, -6)
     titleText:SetJustifyH("CENTER")
 
-    local heading = BookText(window, "SystemFont_Huge2", "Новые функции")
-    heading:SetPoint("TOPLEFT", 50, -42)
-    local divider = window:CreateTexture(nil, "ARTWORK")
-    divider:SetAtlas("spellbook-divider")
-    divider:SetHeight(11)
-    divider:SetPoint("TOPLEFT", 25, -79)
-    divider:SetPoint("TOPRIGHT", -25, -79)
-
-    local y = -101
+    local scroll = CreateFrame("ScrollFrame", nil, window, "ScrollFrameTemplate")
+    local content = CreateFrame("Frame", nil, scroll)
+    local textWidth = window:GetWidth() - 68
+    content:SetSize(textWidth, 1)
+    scroll:SetScrollChild(content)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local offset = self:GetVerticalScroll() - delta * 48
+        self:SetVerticalScroll(math.max(0, math.min(offset, self:GetVerticalScrollRange())))
+    end)
+    local rows = {}
     for _, section in ipairs(sections) do
-        local title = BookText(window, "SystemFont_Large", section.title)
-        title:SetPoint("TOPLEFT", 34, y)
-        y = y - title:GetStringHeight() - 4
-        local line = BookText(window, "SystemFont_Med1", section.text)
-        line:SetPoint("TOPLEFT", 34, y)
-        line:SetWidth(412)
+        local title = BookText(content, "SystemFont_Large", section.title)
+        title:SetWidth(textWidth)
+        title:SetWordWrap(true)
+        title:SetNonSpaceWrap(true)
+        local line = BookText(content, "SystemFont_Med1", section.text)
+        line:SetWidth(textWidth)
         line:SetWordWrap(true)
-        y = y - line:GetStringHeight() - 14
+        line:SetNonSpaceWrap(true)
+        rows[#rows + 1] = { title = title, line = line }
     end
-    local check = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    local footerRow = CreateFrame("Frame", nil, window)
+    footerRow:SetPoint("BOTTOMLEFT", 30, 18)
+    footerRow:SetPoint("BOTTOMRIGHT", -24, 18)
+    footerRow:SetHeight(25)
+    local close = ns.CreateTextButton(footerRow, "UIPanelButtonTemplate")
+    close:SetSize(102, 25)
+    close:SetPoint("RIGHT")
+    close:SetText("Закрыть")
+    close:SetScript("OnClick", function() window:Hide() end)
+    local check = CreateFrame("CheckButton", nil, footerRow, "UICheckButtonTemplate")
     check:SetSize(23, 23)
-    check:SetPoint("TOPLEFT", 30, y)
+    check:SetPoint("LEFT")
     local label = BookText(check, "SystemFont_Med1", "Включить оповещение о новых функциях")
     label:SetPoint("LEFT", check, "RIGHT", 4, 0)
-    check:SetHitRectInsets(0, -label:GetStringWidth() - 4, 0, 0)
+    label:SetPoint("RIGHT", close, "LEFT", -12, 0)
+    label:SetWordWrap(true)
     function window:RefreshSetting()
         check:SetChecked(ns.Enabled(option))
     end
@@ -635,12 +726,36 @@ function ns.BuildUpdateNotice(sections, option)
         ns.RefreshOptions()
     end)
 
-    local close = ns.CreateTextButton(window, "UIPanelButtonTemplate")
-    close:SetSize(102, 25)
-    close:SetPoint("BOTTOMRIGHT", -24, 16)
-    close:SetText("Закрыть")
-    close:SetScript("OnClick", function() window:Hide() end)
-    window:SetHeight(-y + 70)
+    function window:LayoutNotice()
+        local height = 0
+        for index, row in ipairs(rows) do
+            if index > 1 then height = height + 14 end
+            row.title:SetPoint("TOPLEFT", 0, -height)
+            height = height + math.ceil(row.title:GetStringHeight()) + 4
+            row.line:SetPoint("TOPLEFT", 0, -height)
+            height = height + math.ceil(row.line:GetStringHeight())
+        end
+        footerRow:SetHeight(math.max(25, math.ceil(label:GetStringHeight())))
+        local footer = 18 + footerRow:GetHeight() + 12
+        height = math.max(1, height)
+        local limit = UIParent:GetHeight() - 24
+        -- The parchment's dark top seam scales with the height of the book.
+        local windowHeight = math.min(limit, math.max(68 + height + footer, math.ceil((height + footer + 24) / 0.90)))
+        local top = math.max(68, math.ceil(windowHeight * 0.10) + 24)
+        window:SetHeight(windowHeight)
+        scroll:SetPoint("TOPLEFT", 34, -top)
+        scroll:SetPoint("BOTTOMRIGHT", -34, footer)
+        content:SetHeight(height)
+        scroll.ScrollBar:SetShown(height > windowHeight - top - footer)
+        check:SetHitRectInsets(0, -math.min(label:GetWidth(), label:GetStringWidth()) - 4, 0, 0)
+    end
+    window:HookScript("OnShow", function(self)
+        self:LayoutNotice()
+        scroll:SetVerticalScroll(0)
+    end)
+    UIParent:HookScript("OnSizeChanged", function()
+        if window:IsShown() then window:LayoutNotice() end
+    end)
     return window
 end
 
@@ -661,17 +776,10 @@ function ns.BuildOptions(settings, extraOptions)
     title:SetJustifyV("MIDDLE")
 
     local tabButtons, pagesByKey = {}, {}
-    local windowTabs = {}
-    for _, entry in ipairs(tabs) do
-        windowTabs[#windowTabs + 1] = entry
-        if entry.key == "general" then
-            for _, extra in ipairs(ns.tabsAfterGeneral or {}) do
-                windowTabs[#windowTabs + 1] = extra
-                entryStyles[extra.key] = { icon = extra.icon, tooltip = extra.tooltip }
-            end
-        end
+    local windowTabs = ns.GetOptionsTabs()
+    for _, extra in ipairs(ns.tabsAfterGeneral or {}) do
+        entryStyles[extra.key] = { icon = extra.icon, tooltip = extra.tooltip }
     end
-    if ns.ItemNotesTab then windowTabs[#windowTabs + 1] = ns.ItemNotesTab end
     local selectedKey = "general"
     function window:SelectTab(key)
         if not (tabButtons[key] and tabButtons[key]:IsShown()) then key = "general" end
@@ -686,8 +794,7 @@ function ns.BuildOptions(settings, extraOptions)
         local visibleTabs = {}
         for _, entry in ipairs(windowTabs) do
             local tab = tabButtons[entry.key]
-            local visible = (not entry.toggle or ns.Enabled(entry.key))
-                and (not entry.feature or ns.Enabled(entry.feature))
+            local visible = ns.IsOptionsTabEnabled(entry)
             if visible then visibleTabs[#visibleTabs + 1] = tab end
             tab:SetShown(visible)
         end
@@ -699,6 +806,7 @@ function ns.BuildOptions(settings, extraOptions)
         window:SelectTab(selectedKey)
     end
 
+    local scrollContents = {}
     for _, entry in ipairs(windowTabs) do
         local page = CreateFrame("Frame", nil, window)
         page:SetPoint("TOPLEFT", 68, -110)
@@ -729,6 +837,7 @@ function ns.BuildOptions(settings, extraOptions)
         divider:SetHeight(11)
         divider:SetPoint("TOPLEFT", -22, -42)
         divider:SetPoint("TOPRIGHT", -10, -42)
+        if entry.key == "general" or entry.key == "pvp" then scrollContents[entry.key] = BuildSettingsScroll(page) end
         page.optionColumns = entry.columns or 2
         pagesByKey[entry.key] = page
         tabButtons[entry.key] = MakeTab(window, entry)
@@ -852,16 +961,18 @@ function ns.BuildOptions(settings, extraOptions)
         end
         local columns = pagesByKey[key].optionColumns
         local x = (index % columns) * columnStep
-        local y = firstRow - math.floor(index / columns) * rowStep
+        local top = scrollContents[key] and (firstRow - settingsScrollTop) or firstRow
+        local y = top - math.floor(index / columns) * rowStep
         local width = columns == 1 and 400 or columnWidth
-        local check = MakeCheck(pagesByKey[key], option, x, y, width, Refresh)
+        local content = scrollContents[key] or pagesByKey[key]
+        local check = MakeCheck(content, option, x, y, width, Refresh)
         checks[option.key] = check
         if hasNumberMenu then
             numberDropdown = NumberOptions(equipment, check)
         elseif hasQualityMenu then
             AddQualityMenu(option, check)
         elseif hasSoundMenu then
-            FlightSoundOptions(pagesByKey[key], check)
+            FlightSoundOptions(content, check)
         end
         counts[key] = index + (hasDropdown and 2 or 1)
     end
@@ -869,14 +980,20 @@ function ns.BuildOptions(settings, extraOptions)
     for _, entry in ipairs(windowTabs) do
         if entry.afterSettings then
             local page = pagesByKey[entry.key]
-            local y = firstRow - math.ceil((counts[entry.key] or 0) / page.optionColumns) * rowStep
-            entry.afterSettings(page, BookText, y)
+            local content = scrollContents[entry.key]
+            local top = content and (firstRow - settingsScrollTop) or firstRow
+            local y = top - math.ceil((counts[entry.key] or 0) / page.optionColumns) * rowStep
+            local bottom = entry.afterSettings(content or page, BookText, y)
+            if content and bottom then content:SetHeight(-bottom + 6) end
         end
     end
 
-    local general = pagesByKey.general
-    local generalY = firstRow - math.ceil((counts.general or 0) / 2) * rowStep
-    for _, build in ipairs(extraOptions) do generalY = generalY - build(general, generalY, ink) end
+    local generalContent = scrollContents.general
+    local generalY = firstRow - settingsScrollTop - math.ceil((counts.general or 0) / 2) * rowStep
+    for _, build in ipairs(extraOptions) do
+        generalY = generalY - build(generalContent, generalY, ink)
+    end
+    BuildMinimapBindings(generalContent, generalY)
 
     window:HookScript("OnShow", Refresh)
     RefreshTabs()

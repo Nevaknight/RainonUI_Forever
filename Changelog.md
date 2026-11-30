@@ -1,8 +1,9 @@
-## 0.6.0
+## 0.7.0
 
-- Added voice alerts for Horde assaults and captures in Arathi Basin and Darkspear Islands, plus flag pickups and captures in Warsong Gulch and Darkspear Islands. Pick factions and events for each battleground in PvP settings. Horde alerts are enabled by default.
-- Added indicators for remaining Alliance bunkers and Horde towers in Alterac Valley. Battleground timer windows remember their position, and Arathi Basin objectives use in-game icons.
-- Enabled all PvP checkboxes by default for new settings. Existing choices are preserved.
-- Updated currency alerts to fit their text. Green mark alerts show once per login for 30 seconds. At 25 marks or more, the movable red alert stays until the total drops below 25.
-- Sorted Need rolls from highest to lowest and aligned their values in a separate column. Greed winners appear in the winner line. RainonUI pauses its loot-roll window and automatic Greed during battlegrounds.
-- Centered the settings window title and the PvP rank and battleground journal headers.
+- Added Arathi Basin callout buttons for all five objectives. Report a stealthed enemy or groups of two, three, or four or more. Hover over a button to preview its message. The buttons work with the timer window hidden.
+- Added ten Alliance assault and capture voice lines for Arathi Basin. Objective alerts now work from the start of the match, and captures are announced even if the preceding assault marker was missed.
+- Added a warning ten seconds before the match starts on all four supported battlegrounds, including when PvP features are enabled and the timer window is hidden.
+- Added configurable minimap icon clicks for left, right, and middle mouse buttons, including Shift and Alt combinations for left and right clicks. Dragging the icon no longer opens settings.
+- Made the General and PvP tabs scrollable and updated the PvP icon to match your faction.
+- Green battleground mark reminders can also appear when spending brings your total down to 20–24 marks, once per login. Visible reminders update the mark count without restarting the 30-second timer.
+- Clarified the message shown when opening the current dungeon's loot outside a dungeon.

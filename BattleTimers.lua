@@ -1,6 +1,7 @@
 local _, ns = ...
 
 local timers, landmarks = {}, {}
+local emptyTimers = {}
 local live = {name = "RainonUIForeverBattleTimers", rows = {}, headings = {}}
 local previews, previewCount = {}, 0
 local instance, dismissed
@@ -16,9 +17,7 @@ local icons = {start = 136106, flag = 134420, alliance = 132486, horde = 132485,
 local towerSides = {"alliance", "horde"}
 local towerIcons = {alliance = 11, horde = 10}
 local towerLimit = 4
--- Slots from Blizzard widgets 1645 (Arathi audio) and 7860 (Darkspear icons).
-local arathiSlots = {[32] = 1, [22] = 2, [27] = 3, [17] = 4, [37] = 5,
-    [39] = 1, [19] = 2, [29] = 3, [24] = 4, [34] = 5}
+-- Slots from Blizzard widget 7860 (Darkspear icons).
 local darkspearSlots = {
     alliance = {[8771] = 2, [8768] = 3, [8772] = 4, [8773] = 5},
     horde = {[8773] = 2, [8772] = 3, [8768] = 4, [8771] = 5},
@@ -204,15 +203,30 @@ local function CreateView(view)
     view.panel = panel
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", panel.StartMoving)
-    panel:SetScript("OnDragStop", function() SavePanelPosition(view) end)
-    panel:HookScript("OnHide", panel.StopMovingOrSizing)
+    panel:SetScript("OnDragStart", function(self)
+        if view == live and ns.ArathiCalloutsLocked() then return end
+        if view == live then ns.PositionArathiCallouts() end
+        view.dragging = true
+        self:StartMoving()
+    end)
+    panel:SetScript("OnDragStop", function()
+        if not view.dragging then return end
+        view.dragging = nil
+        SavePanelPosition(view)
+        if view == live then Draw(true) end
+    end)
+    panel:HookScript("OnHide", function(self)
+        view.dragging = nil
+        self:StopMovingOrSizing()
+    end)
     close:ClearAllPoints()
     close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, 0)
     FitPanelCorners(panel)
     close:SetScript("OnClick", function()
+        if view == live and ns.ArathiCalloutsLocked() then return end
         panel:Hide()
         if view == live then
+            ns.PositionArathiCallouts()
             dismissed = true
         else
             view.examples = nil
@@ -221,6 +235,7 @@ local function CreateView(view)
         end
     end)
     local function ChangeScale(step)
+        if view == live and ns.ArathiCalloutsLocked() then return end
         ns.db.battleTimerScale = ScalePercent(ScalePercent(ns.db.battleTimerScale) + step)
         ns.RefreshBattleTimerLayout()
     end
@@ -265,9 +280,10 @@ local function CreateView(view)
     end
 end
 
-local function DrawView(view, list, now, layoutChanged)
-    if #list == 0 and not view.towers then
+local function DrawView(view, list, now, layoutChanged, callouts)
+    if #list == 0 and not view.towers and not callouts then
         if view.panel then view.panel:Hide() end
+        if view == live then ns.PositionArathiCallouts() end
         return
     end
     if not view.panel then
@@ -302,6 +318,8 @@ local function DrawView(view, list, now, layoutChanged)
         end
         local width = math.min(screenWidth, math.max(minimumWidth, titleWidth, contentWidth + 2 * sideInset))
         panel:SetWidth(width)
+        local calloutTop = top
+        if callouts then top = top + ns.ArathiCalloutHeight + sectionGap end
         top = DrawTowerRows(view, width - 2 * sideInset, top)
         for _, group in ipairs(groups) do
             local heading = headings[group]
@@ -338,6 +356,7 @@ local function DrawView(view, list, now, layoutChanged)
         end
         panel:SetHeight(top + 9)
         panel:Show()
+        if view == live then ns.PositionArathiCallouts(callouts and not view.dragging and panel or nil, calloutTop) end
     end
     for _, row in ipairs(rows) do
         if not row.timer then break end
@@ -354,8 +373,11 @@ local function DrawView(view, list, now, layoutChanged)
 end
 
 Draw = function(layoutChanged)
-    if previewCount > 0 or dismissed or not ns.Enabled("battleTimers") then
+    local callouts = instance == 529 and ns.Enabled("arathiCalloutButtons")
+    local showTimers = ns.Enabled("battleTimers")
+    if previewCount > 0 or dismissed or not (showTimers or callouts) then
         if live.panel then live.panel:Hide() end
+        ns.PositionArathiCallouts()
         return
     end
     local now = GetTime()
@@ -365,7 +387,7 @@ Draw = function(layoutChanged)
             layoutChanged = true
         end
     end
-    DrawView(live, timers, now, layoutChanged)
+    DrawView(live, showTimers and timers or emptyTimers, now, layoutChanged, callouts)
 end
 
 local function SetTimer(key, label, seconds, side, total, poi, poiID, hold)
@@ -469,7 +491,11 @@ function ns.RefreshBattleTimerLayout()
 end
 
 UIParent:HookScript("OnSizeChanged", function()
-    if previewCount > 0 then LayoutPreviews() end
+    if previewCount > 0 then
+        LayoutPreviews()
+    elseif live.panel and live.panel:IsShown() then
+        Draw(true)
+    end
 end)
 
 local attacks = {
@@ -485,11 +511,16 @@ end
 local alteracMines = {[2] = "horde", [3] = "alliance"}
 local objectiveMaps = {[529] = 1461, [30] = 1459}
 local captureSeconds = {[529] = 60, [30] = 300, [2997] = 60}
--- Horde-contested AreaPOI IDs in Forever. Their textures identify the matching Horde widget slot.
-local arathiSoundNames = {
-    [1613] = "Stables", [1618] = "Blacksmith", [1623] = "LumberMill", [1628] = "GoldMine", [1633] = "Farm",
+-- Widget 1645 reports captures independently of contested map markers.
+local arathiPoints = {"Stables", "GoldMine", "Blacksmith", "LumberMill", "Farm"}
+local arathiAllianceAttacks = {[1612] = 1, [1627] = 2, [1617] = 3, [1622] = 4, [1632] = 5}
+local arathiHordeAttacks = {[1613] = 1, [1628] = 2, [1618] = 3, [1623] = 4, [1633] = 5}
+local arathiStates = {Alliance = {}, Horde = {}}
+local arathiAllianceSlots = {}
+local arathiPointNames = {
+    {"stable", "стойл", "конюш"}, {"gold mine", "рудник"}, {"blacksmith", "кузниц"},
+    {"lumber mill", "лесопил"}, {"farm", "ферм"},
 }
-local arathiSoundSlots, arathiHordeStates = {}, {}
 local battleSoundFolder = "Interface\\AddOns\\RainonUI_Forever\\Media\\Sounds\\"
 
 ns.BattleVoiceFactions = {
@@ -528,12 +559,13 @@ local function VoiceProfile(create)
     return profiles[guid]
 end
 
-function ns.BattleVoiceAvailable(side, event)
+function ns.BattleVoiceAvailable(side, event, map)
+    if side == "Alliance" and (event == "attack" or event == "pointCapture") then return map == 529 end
     return voiceAvailability[side] and voiceAvailability[side][event] == true
 end
 
 function ns.BattleVoiceEnabled(side, event, map)
-    if event and not ns.BattleVoiceAvailable(side, event) then return false end
+    if event and not ns.BattleVoiceAvailable(side, event, map) then return false end
     local profile = VoiceProfile()
     local key = event or "enabled"
     local mapSettings = map and profile and profile.maps and profile.maps[map]
@@ -547,7 +579,7 @@ function ns.BattleVoiceEnabled(side, event, map)
 end
 
 function ns.SetBattleVoiceEnabled(side, event, enabled, map)
-    if event and not ns.BattleVoiceAvailable(side, event) then return end
+    if event and not ns.BattleVoiceAvailable(side, event, map) then return end
     local profile = VoiceProfile(true)
     if not profile then return end
     if map then
@@ -579,11 +611,6 @@ local function MatchEngaged()
     return C_PvP and C_PvP.GetActiveMatchState and ns.Number(C_PvP.GetActiveMatchState()) == 3
 end
 
-local function CanPlayArathiSound()
-    return MatchEngaged() and C_PvP.GetActiveMatchDuration
-        and (ns.Number(C_PvP.GetActiveMatchDuration()) or 0) >= 20
-end
-
 local function PlayBattleSound(side, event, name)
     if ns.BattleVoiceEnabled(side, nil, instance) and ns.BattleVoiceEnabled(side, event, instance) then
         PlaySoundFile(battleSoundFolder .. name .. ".mp3", "Master")
@@ -611,12 +638,12 @@ local function UpdateObjective(poi, id, now, duration)
         seconds = state.ends and state.ends - now
     end
     SetTimer(name, name, seconds, side or mine, duration, poi, id, mine)
-    local soundPoint = instance == 529 and arathiSoundNames[id]
-    if soundPoint then
-        local slot = arathiSlots[icon]
-        if slot then arathiSoundSlots[slot] = soundPoint end
-        if previous and changed and seconds and seconds > 0 and CanPlayArathiSound() then
-            PlayBattleSound("Horde", "attack", "Arathi_Horde_Attack_" .. soundPoint)
+    if instance == 529 and previous and changed and seconds and seconds > 0 and MatchEngaged() then
+        local slot = arathiAllianceAttacks[id]
+        if slot then
+            PlayBattleSound("Alliance", "attack", "Arathi_Alliance_Attack_" .. arathiPoints[slot])
+        elseif arathiHordeAttacks[id] then
+            PlayBattleSound("Horde", "attack", "Arathi_Horde_Attack_" .. arathiPoints[arathiHordeAttacks[id]])
         end
     end
 end
@@ -684,18 +711,45 @@ local intervals = {12, 9, 6, 3, 1}
 local projections = {}
 local islandTick
 
-local function ReadArathiCaptures(bases)
-    if not bases or bases.shownState == 0 or not bases.rightIcons then return end
-    local audible = CanPlayArathiSound()
-    for slot, info in ipairs(bases.rightIcons) do
+local lowerLetters = {}
+local upper = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+local lower = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+for i = 1, #upper, 2 do lowerLetters[upper:sub(i, i + 1)] = lower:sub(i, i + 1) end
+
+local function NormalizeArathiTooltip(text)
+    if (issecretvalue and issecretvalue(text)) or type(text) ~= "string" then return end
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    text = text:gsub("[A-Z]", string.lower):gsub("[\208\209][\128-\191]", lowerLetters)
+    -- Split on ASCII spaces and punctuation without splitting UTF-8 letters.
+    return text:gsub("[\001-\047\058-\064\091-\096\123-\127]+", " "):match("^ *(.-) *$")
+end
+
+local function ArathiPointFromTooltip(text)
+    local tooltip = NormalizeArathiTooltip(text)
+    if not tooltip then return end
+    for i, names in ipairs(arathiPointNames) do
+        for _, name in ipairs(names) do
+            if tooltip:find(name, 1, true) then return arathiPoints[i] end
+        end
+    end
+end
+
+local function ReadArathiCapturesForSide(side, icons, audible)
+    if not icons then return end
+    local states = arathiStates[side]
+    for slot, info in ipairs(icons) do
         local state = ns.Number(info.iconState)
         if state then
-            local previous = arathiHordeStates[slot]
-            arathiHordeStates[slot] = state
-            local point = arathiSoundSlots[slot]
-            -- A defended point can return directly to Horde control without a Horde attack.
+            local previous = states[slot]
+            states[slot] = state
+            local point = arathiPoints[slot]
+            if side == "Alliance" then
+                point = arathiAllianceSlots[slot] or ArathiPointFromTooltip(info.state2Tooltip)
+                    or ArathiPointFromTooltip(info.state1Tooltip)
+                arathiAllianceSlots[slot] = point
+            end
             if audible and point and previous == 1 and state == 2 then
-                PlayBattleSound("Horde", "pointCapture", "Arathi_Horde_Capture_" .. point)
+                PlayBattleSound(side, "pointCapture", "Arathi_" .. side .. "_Capture_" .. point)
             end
         end
     end
@@ -763,7 +817,11 @@ local function ReadScore()
     local bases
     if instance == 529 then
         bases = C_UIWidgetManager.GetDoubleStateIconRowVisualizationInfo(arathiBaseWidget)
-        ReadArathiCaptures(bases)
+        if bases and ns.Number(bases.shownState) == 1 then
+            local audible = MatchEngaged()
+            ReadArathiCapturesForSide("Alliance", bases.leftIcons, audible)
+            ReadArathiCapturesForSide("Horde", bases.rightIcons, audible)
+        end
     end
     local bar = C_UIWidgetManager.GetDoubleStatusBarWidgetVisualizationInfo(scoreWidget)
     local goal = bar and ns.Number(bar.leftBarMax)
@@ -824,13 +882,27 @@ local function ReadFlagAction(message)
 end
 
 local events = CreateFrame("Frame")
+local startSoundTimer, startSoundPlayed
+local function CancelStartSound()
+    if startSoundTimer then
+        startSoundTimer:Cancel()
+        startSoundTimer = nil
+    end
+end
+
+local function ResetStartSound()
+    CancelStartSound()
+    startSoundPlayed = nil
+end
+
 local function Stop()
     events:UnregisterAllEvents()
     wipe(timers)
     wipe(landmarks)
     wipe(projections)
-    wipe(arathiSoundSlots)
-    wipe(arathiHordeStates)
+    wipe(arathiStates.Alliance)
+    wipe(arathiStates.Horde)
+    wipe(arathiAllianceSlots)
     wipe(darkspearHordeStates)
     wipe(destroyedTowers)
     live.towers = nil
@@ -846,8 +918,10 @@ end
 
 function ns.SyncBattleTimers()
     local _, kind, _, _, _, _, _, map = GetInstanceInfo()
+    if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp") then CancelStartSound() end
     if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp")
-        or not (ns.Enabled("battleTimers") or HasVoiceForMap(map)) then
+        or not (ns.Enabled("battleTimers") or HasVoiceForMap(map)
+            or (map == 529 and ns.Enabled("arathiCalloutButtons"))) then
         Stop()
         return
     end
@@ -873,6 +947,7 @@ function ns.SyncBattleTimers()
         events:RegisterEvent("CHAT_MSG_BG_SYSTEM_ALLIANCE")
         events:RegisterEvent("CHAT_MSG_BG_SYSTEM_HORDE")
     end
+    Draw(true)
 end
 
 events:SetScript("OnEvent", function(_, event, arg)
@@ -902,14 +977,45 @@ events:SetScript("OnEvent", function(_, event, arg)
 end)
 
 ns.On("START_TIMER", function(kind, seconds, total)
-    if kind ~= 0 or not ns.Enabled("pvp") or not ns.Enabled("battleTimers") then return end
-    if not instance then ns.SyncBattleTimers() end
-    if instance then SetTimer("start", "До начала боя", seconds, "neutral", total) end
+    if ns.Number(kind) ~= 0 then return end
+    CancelStartSound()
+    if not ns.Enabled("pvp") then return end
+    local _, instanceType, _, _, _, _, _, map = GetInstanceInfo()
+    if instanceType ~= "pvp" or not ns.IsForeverBattlefield(map) then return end
+    seconds = ns.Number(seconds)
+    if not seconds then return end
+    if ns.Enabled("battleTimers") then
+        if not instance then ns.SyncBattleTimers() end
+        if instance then SetTimer("start", "До начала боя", seconds, "neutral", ns.Number(total)) end
+    end
+    if seconds <= 0 or startSoundPlayed or MatchEngaged() then return end
+    local function PlayStartSound()
+        startSoundTimer = nil
+        local _, currentType, _, _, _, _, _, currentMap = GetInstanceInfo()
+        if currentType ~= "pvp" or currentMap ~= map or not ns.Enabled("pvp") or MatchEngaged()
+            or (C_PvP and C_PvP.IsMatchComplete and C_PvP.IsMatchComplete()) then return end
+        startSoundPlayed = true
+        PlaySoundFile(battleSoundFolder .. "Battle_Start.mp3", "Master")
+    end
+    if seconds <= 10 then
+        PlayStartSound()
+    else
+        startSoundTimer = C_Timer.NewTimer(seconds - 10, PlayStartSound)
+    end
+end)
+ns.On("STOP_TIMER_OF_TYPE", function(kind)
+    if ns.Number(kind) == 0 then CancelStartSound() end
 end)
 ns.On("PLAYER_ENTERING_WORLD", ns.SyncBattleTimers)
 ns.On("PVP_MATCH_ACTIVE", ns.SyncBattleTimers)
+ns.On("PVP_MATCH_ACTIVE", CancelStartSound)
+ns.On("PLAYER_REGEN_ENABLED", function()
+    if instance == 529 and ns.Enabled("arathiCalloutButtons") then Draw(true) end
+end)
 ns.On("PLAYER_LEAVING_WORLD", Stop)
+ns.On("PLAYER_LEAVING_WORLD", ResetStartSound)
 ns.On("PVP_MATCH_COMPLETE", Stop)
+ns.On("PVP_MATCH_COMPLETE", CancelStartSound)
 ns.AddSetting("battleTimers", "Таймеры поля боя", ns.SyncBattleTimers, false, "pvp", {
     icon = 136106, tooltip = "Показывает отсчёт до старта и таймеры целей поля боя. Окно можно перетащить мышью. Стрелки в окне меняют масштаб.",
 })
