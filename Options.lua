@@ -329,6 +329,35 @@ local function NumberOptions(page, check)
     return dropdown
 end
 
+local function CoinAlertThresholdOptions(page, check)
+    local label = BookText(page, "SystemFont_Med1", "Порог")
+    label:SetPoint("LEFT", check, "LEFT", columnStep + 8, 0)
+
+    local input = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+    input:SetSize(56, 24)
+    input:SetPoint("LEFT", label, "RIGHT", 13, 0)
+    input:SetAutoFocus(false)
+    input:SetNumeric(true)
+    local function Restore()
+        input:ClearFocus()
+        input:SetNumber(ns.GetCoinAlertThreshold())
+    end
+    local function Apply()
+        ns.SetCoinAlertThreshold(input:GetNumber())
+        Restore()
+    end
+    input:SetNumber(ns.GetCoinAlertThreshold())
+    input:SetScript("OnEnterPressed", Apply)
+    input:SetScript("OnEscapePressed", Restore)
+    input:SetScript("OnHide", Restore)
+
+    local apply = ns.CreateTextButton(page, "UIPanelButtonTemplate")
+    apply:SetSize(86, 24)
+    apply:SetPoint("LEFT", input, "RIGHT", 8, 0)
+    apply:SetText("Применить")
+    apply:SetScript("OnClick", Apply)
+end
+
 -- Spell IDs identify the entries across locales. Macro names must fit 16 characters including the prefix.
 local livingAlly = "[@mouseover, help, nodead]"
 local livingEnemy = "[@mouseover, harm, nodead]"
@@ -955,8 +984,9 @@ function ns.BuildOptions(settings, extraOptions)
         local hasQualityMenu = option.key == "groupNeed" or option.key == "autoGreed"
         local hasNumberMenu = option.key == "statsColors"
         local hasSoundMenu = option.key == "flightArrivalSound"
-        local hasDropdown = hasQualityMenu or hasNumberMenu or hasSoundMenu
-        if hasDropdown and index % 2 == 1 then
+        local hasCoinThreshold = option.key == "coinAlert"
+        local usesFullRow = hasQualityMenu or hasNumberMenu or hasSoundMenu or hasCoinThreshold
+        if usesFullRow and index % 2 == 1 then
             index = index + 1
         end
         local columns = pagesByKey[key].optionColumns
@@ -973,8 +1003,10 @@ function ns.BuildOptions(settings, extraOptions)
             AddQualityMenu(option, check)
         elseif hasSoundMenu then
             FlightSoundOptions(content, check)
+        elseif hasCoinThreshold then
+            CoinAlertThresholdOptions(content, check)
         end
-        counts[key] = index + (hasDropdown and 2 or 1)
+        counts[key] = index + (usesFullRow and 2 or 1)
     end
 
     for _, entry in ipairs(windowTabs) do

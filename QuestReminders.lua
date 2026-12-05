@@ -183,7 +183,11 @@ local function CreateNavigatorMarker(location, map, canvas)
     end
 
     local targetName = GetLocale() == "ruRU" and location.name or location.englishName
-    local macro = ("/cleartarget\n/targetexact %s\n/tm [exists] ~%d"):format(targetName, location.raidMark)
+    local macro = ("/cleartarget\n/targetexact %s"):format(targetName)
+    if location.englishName and targetName ~= location.englishName then
+        macro = macro .. ("\n/targetexact [noexists] %s"):format(location.englishName)
+    end
+    macro = macro .. ("\n/tm [exists] ~%d"):format(location.raidMark)
     marker:SetScript("PreClick", function(self, button)
         if not CanUseMapMarker() or button ~= "LeftButton" then return end
         if not PlayerIsNear(location) then
@@ -196,7 +200,10 @@ local function CreateNavigatorMarker(location, map, canvas)
         self:SetAttribute("type1", "macro")
     end)
     marker:SetScript("PostClick", function(self, button)
-        if button == "RightButton" and not InCombatLockdown() then
+        if InCombatLockdown() then return end
+        if button == "LeftButton" then
+            self:SetAttribute("type1", nil)
+        elseif button == "RightButton" then
             self.requested = false
             self:Hide()
         end
@@ -262,7 +269,7 @@ local function RemainingDungeons(destinations, objectives)
     return remaining
 end
 
-local function OpenDungeonBoss(destination)
+function ns.OpenDungeonBoss(journalKey, bossID)
     local journal = ForeverDungeonJournal_NS
     local journalWindow = ForeverDungeonJournalFrame
     if not (journal and journal.OpenBossPage and journalWindow) then
@@ -270,14 +277,14 @@ local function OpenDungeonBoss(destination)
         return
     end
 
-    local dungeon = journal.DB and journal.DB[destination.journalKey]
+    local dungeon = journal.DB and journal.DB[journalKey]
     if dungeon and dungeon.bosses then
         for index, boss in ipairs(dungeon.bosses) do
-            if boss.npcID == destination.bossID then
+            if boss.npcID == bossID then
                 journalWindow:Show()
                 journalWindow:Raise()
-                journal.OpenBossPage(destination.journalKey, index)
-                return
+                journal.OpenBossPage(journalKey, index)
+                return true
             end
         end
     end
@@ -293,7 +300,9 @@ local function CreateDungeonRow(parent)
     button:SetPoint("LEFT")
     button:RegisterForClicks("LeftButtonUp")
     button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    button:SetScript("OnClick", function() OpenDungeonBoss(row.destination) end)
+    button:SetScript("OnClick", function()
+        ns.OpenDungeonBoss(row.destination.journalKey, row.destination.bossID)
+    end)
     local icon = button:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints()
     if C_Texture.GetAtlasInfo("dungeon") then

@@ -221,25 +221,32 @@ local function CheckAlert(guid, key, icon, amount, warningAt, urgentAt)
 end
 
 local urgentMarks, lastMarks = {}, {}
+local urgentCoins
 
 function ns.RefreshActivityReminderLayout()
     if reminder then FitReminder(reminder, reminderLabel) end
     for _, notice in pairs(urgentMarks) do FitReminder(notice.box, notice.label) end
+    if urgentCoins then FitReminder(urgentCoins.box, urgentCoins.label) end
+end
+
+local function CreateMovableReminder()
+    local box, label = CreateReminderBox()
+    box:SetMovable(true)
+    box:EnableMouse(true)
+    box:RegisterForDrag("LeftButton")
+    box:SetScript("OnDragStart", box.StartMoving)
+    box:SetScript("OnDragStop", box.StopMovingOrSizing)
+    box:SetScript("OnHide", box.StopMovingOrSizing)
+    return {box = box, label = label}
 end
 
 local function ShowUrgentMark(index, alert)
     local notice = urgentMarks[alert.key]
     if not notice then
-        local box, label = CreateReminderBox()
-        notice = {box = box, label = label}
+        notice = CreateMovableReminder()
         urgentMarks[alert.key] = notice
+        local box = notice.box
         box:SetPoint("TOP", UIParent, "CENTER", 0, -32 - (index - 1) * (box:GetHeight() + 4))
-        box:SetMovable(true)
-        box:EnableMouse(true)
-        box:RegisterForDrag("LeftButton")
-        box:SetScript("OnDragStart", box.StartMoving)
-        box:SetScript("OnDragStop", box.StopMovingOrSizing)
-        box:SetScript("OnHide", box.StopMovingOrSizing)
     end
     WriteReminder(notice.box, notice.label, alert)
     notice.box:Show()
@@ -293,6 +300,61 @@ local function CheckMarkAlerts()
         end
     end
 end
+
+local function IsCoinThreshold(value)
+    return value and value >= 1 and value < math.huge and value == math.floor(value)
+end
+
+function ns.GetCoinAlertThreshold()
+    local value = ns.Number(ns.db and ns.db.coinAlertThreshold)
+    return IsCoinThreshold(value) and value or 125
+end
+
+local function CheckCoinAlert(currencyID)
+    local changed = ns.Number(currencyID)
+    if changed and changed ~= coinCurrency then return end
+    if not ns.Enabled("coinAlert") then
+        if urgentCoins then urgentCoins.box:Hide() end
+        return
+    end
+    local info = C_CurrencyInfo.GetCurrencyInfo(coinCurrency)
+    local amount = info and ns.Number(info.quantity)
+    if not amount then return end
+    if amount < ns.GetCoinAlertThreshold() then
+        if urgentCoins then urgentCoins.box:Hide() end
+        return
+    end
+    if not urgentCoins then
+        urgentCoins = CreateMovableReminder()
+        urgentCoins.box:SetPoint("BOTTOM", UIParent, "CENTER", 0, 32)
+    end
+    local cap = ns.Number(info.maxQuantity)
+    local balance = cap and cap > 0 and ("%d / %d"):format(amount, cap) or tostring(amount)
+    WriteReminder(urgentCoins.box, urgentCoins.label, {
+        icon = info.iconFileID or coinFallbackIcon,
+        text = "Потрать монеты! " .. balance,
+        color = alertColors[2],
+    })
+    urgentCoins.box:Show()
+end
+
+function ns.SetCoinAlertThreshold(value)
+    value = ns.Number(value)
+    if not IsCoinThreshold(value) then return end
+    ns.db.coinAlertThreshold = value
+    CheckCoinAlert()
+end
+
+ns.AddSetting("coinAlert", "Лимит монет", CheckCoinAlert, false, "equipment", {
+    icon = coinFallbackIcon, detail = "Красное оповещение",
+    tooltip = function()
+        local info = C_CurrencyInfo.GetCurrencyInfo(coinCurrency)
+        return (info and info.name and info.name .. "\n" or "")
+            .. "Напоминание видно, пока монет не меньше заданного порога. Окно можно двигать ЛКМ."
+    end,
+})
+ns.On("PLAYER_ENTERING_WORLD", function() CheckCoinAlert() end)
+ns.On("CURRENCY_DISPLAY_UPDATE", CheckCoinAlert)
 
 local function CheckHonorAlert(currencyID)
     if not PvPEnabled("pvpHonorAlert") then return end
@@ -527,7 +589,7 @@ local function SyncBattle()
         last = {guid = guid, name = ns.CharacterIdentity(), map = map, started = start,
             seconds = 0, honor = 0, rep = 0, open = true,
             recordedAt = GetServerTime(), rankBefore = progress and progress.total,
-            rankCap = progress and progress.cap, markBefore = MarkCount(battlefields[map])}
+            markBefore = MarkCount(battlefields[map])}
         history[#history + 1] = last
         ns.db.battleHistory = history
     end
@@ -989,39 +1051,162 @@ local function RankTitle(rank, faction)
     return ("Ранг %d"):format(rank)
 end
 
-local function EstimateMatches(history, guid, progress)
-    local remaining = progress.cap - progress.total
-    local byMap = {}
-    for _, map in ipairs(rankMaps) do byMap[map] = {} end
-    for _, row in ipairs(history) do
-        local map, outcome = byMap[row.map], row.result
-        local gain = row.rankPoints
-        -- A payout at the cap can be smaller than the match's normal reward.
-        if map and (not guid or row.guid == guid) and (outcome == "win" or outcome == "loss")
-            and gain and gain > 0
-            and (not row.rankCap or not row.rankBefore or row.rankBefore + gain < row.rankCap) then
-            local stats = map[outcome] or {total = 0, count = 0}
-            stats.total, stats.count = stats.total + gain, stats.count + 1
-            map[outcome] = stats
+local rankCalendarNames = {
+    [489] = {"Warsong Gulch", "Песни Войны"},
+    [529] = {"Arathi Basin", "Арати"},
+    [2997] = {"Darkspear Islands", "Чёрного Копья", "Черного Копья"},
+}
+
+local daysBeforeMonth = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334}
+local minutesPerDay = 24 * 60
+
+local function CanReadCalendarTable(value)
+    return not (issecretvalue and issecretvalue(value)) and type(value) == "table"
+        and (not canaccesstable or canaccesstable(value))
+end
+
+local function CalendarMinute(date)
+    if not CanReadCalendarTable(date) then return end
+    local dateYear, month, day = ns.Number(date.year), ns.Number(date.month), ns.Number(date.monthDay)
+    local hour, minute = ns.Number(date.hour), ns.Number(date.minute)
+    if not (dateYear and dateYear > 0 and daysBeforeMonth[month] and day and day > 0 and hour and minute) then return end
+    local year = dateYear - 1
+    local days = year * 365 + math.floor(year / 4) - math.floor(year / 100) + math.floor(year / 400)
+    if month > 2 and dateYear % 4 == 0 and (dateYear % 100 ~= 0 or dateYear % 400 == 0) then
+        days = days + 1
+    end
+    return (days + daysBeforeMonth[month] + day) * minutesPerDay + hour * 60 + minute
+end
+
+-- Forever's repeating Holidays rows 1842, 1840 and 1841. The realm calendar takes precedence.
+local rotationStart = CalendarMinute({year = 2026, month = 5, monthDay = 5, hour = 8, minute = 0})
+local holidayRotation = {489, 2997, 529}
+local function ScheduledRankHoliday(now)
+    if now and now >= rotationStart then
+        return holidayRotation[math.floor((now - rotationStart) / (7 * minutesPerDay)) % #holidayRotation + 1]
+    end
+end
+
+local function BattlegroundHolidays()
+    local names, featured = {}
+    if not (C_PvP and C_PvP.GetBattlegroundInfo) then return featured, names end
+    for index = 1, 32 do
+        local field = C_PvP.GetBattlegroundInfo(index)
+        if not field then break end
+        if rankCalendarNames[field.mapID] and not field.isRandom then
+            names[field.mapID] = field.name
+            if field.isHoliday then featured = field.mapID end
         end
     end
-    local best, estimates = {}, {}
-    for _, id in ipairs(rankMaps) do
-        local counts = {map = id}
-        estimates[#estimates + 1] = counts
-        for _, outcome in ipairs({"win", "loss"}) do
-            local stats = byMap[id][outcome]
-            local count = remaining <= 0 and 0 or (stats and math.ceil(remaining * stats.count / stats.total))
-            counts[outcome] = count
-            if count and (not best[outcome] or count < best[outcome]) then best[outcome] = count end
+    return featured, names
+end
+
+local function CalendarBattlefield(title, names)
+    if (issecretvalue and issecretvalue(title)) or type(title) ~= "string" then return end
+    title = title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
+    for _, map in ipairs(rankMaps) do
+        local localName = names[map]
+        if not (issecretvalue and issecretvalue(localName))
+            and type(localName) == "string" and localName ~= "" and title:find(localName:lower(), 1, true) then
+            return map
         end
+        for _, alias in ipairs(rankCalendarNames[map]) do
+            if title:find(alias:lower(), 1, true) then return map end
+        end
+    end
+end
+
+local function RankCalendarRestricted()
+    return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown()
+end
+
+local function CalendarRankHoliday(today, now, names)
+    local calendar = C_Calendar
+    if not now or not calendar or not calendar.GetMonthInfo or not calendar.GetNumDayEvents
+        or not calendar.GetDayEvent or RankCalendarRestricted() then return end
+    local month = calendar.GetMonthInfo(0)
+    if not CanReadCalendarTable(month) then return end
+    local monthYear, monthNumber = ns.Number(month.year), ns.Number(month.month)
+    if not (monthYear and monthYear > 0 and daysBeforeMonth[monthNumber]) then return end
+    local function FindOnDay(day, allowOngoing)
+        if not CalendarMinute(day) then return end
+        local offset = (day.year - monthYear) * 12 + day.month - monthNumber
+        local count = ns.Number(calendar.GetNumDayEvents(offset, day.monthDay)) or 0
+        local featured, latest
+        for index = 1, count do
+            local event = calendar.GetDayEvent(offset, day.monthDay, index)
+            if CanReadCalendarTable(event) and not (issecretvalue and issecretvalue(event.calendarType))
+                and event.calendarType == "HOLIDAY" then
+                local info = calendar.GetHolidayInfo and calendar.GetHolidayInfo(offset, day.monthDay, index)
+                if not CanReadCalendarTable(info) then info = nil end
+                local map = CalendarBattlefield(info and info.name, names) or CalendarBattlefield(event.title, names)
+                if map then
+                    local starts = CalendarMinute(info and info.startTime) or CalendarMinute(event.startTime)
+                    local ends = CalendarMinute(info and info.endTime) or CalendarMinute(event.endTime)
+                    if starts and ends and starts < ends then
+                        if starts <= now and now < ends and (not latest or starts > latest) then
+                            featured, latest = map, starts
+                        end
+                    elseif allowOngoing and not (issecretvalue and issecretvalue(event.sequenceType)) then
+                        local sequence = event.sequenceType
+                        if sequence == "START" and starts and starts <= now and (not latest or starts > latest) then
+                            featured, latest = map, starts
+                        elseif not latest and (sequence == "ONGOING" or (sequence == "END" and ends and now < ends)) then
+                            featured = map
+                        end
+                    end
+                end
+            end
+        end
+        return featured
+    end
+    local featured = FindOnDay(today, true)
+    if featured then return featured end
+    -- Some calendars only expose the first or last entry of a holiday.
+    local adjustDays = C_DateAndTime and C_DateAndTime.AdjustTimeByDays
+    if adjustDays then
+        for days = 1, 7 do
+            featured = FindOnDay(adjustDays(today, -days), false)
+            if featured then return featured end
+        end
+    end
+end
+
+local function ReadRankHolidays(today, now)
+    local queueHoliday, names = BattlegroundHolidays()
+    local calendarHoliday = CalendarRankHoliday(today, now, names)
+    local featured = calendarHoliday or queueHoliday or ScheduledRankHoliday(now)
+    local holidays = {}
+    if featured then
+        for _, map in ipairs(rankMaps) do holidays[map] = map == featured end
+    end
+    return holidays, calendarHoliday ~= nil
+end
+
+local function EstimateMatches(progress, holidays)
+    local remaining = math.max(0, progress.cap - progress.total)
+    local estimates = {}
+    for _, map in ipairs(rankMaps) do
+        local holiday = holidays[map]
+        local row = {map = map, holiday = holiday}
+        if holiday ~= nil then
+            row.winRate = holiday and 150 or 100
+            row.lossRate = holiday and 35 or 25
+            row.win = math.ceil(remaining / row.winRate)
+            row.loss = math.ceil(remaining / row.lossRate)
+        elseif remaining == 0 then
+            row.win, row.loss = 0, 0
+        end
+        estimates[#estimates + 1] = row
     end
     table.sort(estimates, function(a, b)
+        local ar, br = a.winRate or 0, b.winRate or 0
+        if ar ~= br then return ar > br end
         local aw, bw = a.win or math.huge, b.win or math.huge
         if aw ~= bw then return aw < bw end
         return a.map < b.map
     end)
-    return best, estimates
+    return estimates
 end
 
 local function CenterJournalTitle(window, size)
@@ -1039,6 +1224,7 @@ end
 
 local function BuildRankPanel(window)
     local pane = CreateFrame("Frame", nil, window, "DefaultPanelFlatTemplate")
+    pane:Hide()
     pane:SetWidth(rankPanelWidth)
     pane:SetPoint("TOPRIGHT", window, "TOPLEFT", -rankPanelGap, 0)
     pane:SetPoint("BOTTOMRIGHT", window, "BOTTOMLEFT", -rankPanelGap, 0)
@@ -1092,24 +1278,84 @@ local function BuildRankPanel(window)
     local estimateHover = CreateFrame("Frame", nil, pane)
     estimateHover:SetAllPoints(estimates)
     estimateHover:EnableMouse(true)
+    local estimateTip = CreateFrame("Frame", nil, pane, "BackdropTemplate")
+    estimateTip:SetFrameStrata("TOOLTIP")
+    estimateTip:SetClampedToScreen(true)
+    estimateTip:EnableMouse(false)
+    estimateTip:SetPoint("TOPLEFT", estimateHover, "BOTTOMLEFT", 0, -5)
+    estimateTip:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = {left = 3, right = 3, top = 3, bottom = 3},
+    })
+    estimateTip:SetBackdropColor(0.09, 0.07, 0.05, 0.98)
+    estimateTip:SetBackdropBorderColor(0.83, 0.69, 0.44)
+    estimateTip:Hide()
+
+    local tipTitle = JournalText(estimateTip, 14, 1, 0.82, 0.41)
+    tipTitle:SetPoint("TOPLEFT", 12, -11)
+    local tableY, tableRowHeight, x = -32, 24, 10
+    local columns = {
+        {"Поле боя", 196}, {"Очки за победу", 103}, {"Очки за поражение", 122},
+        {"Побед до ранга", 106}, {"Поражений до ранга", 134},
+    }
+    local tipCells = {}
+    for line = 1, #rankMaps do tipCells[line] = {} end
+    for index, column in ipairs(columns) do
+        local title, width = unpack(column)
+        if index > 1 then
+            local divider = estimateTip:CreateTexture(nil, "ARTWORK")
+            divider:SetPoint("TOPLEFT", x, tableY)
+            divider:SetSize(1, tableRowHeight * (#rankMaps + 1))
+            divider:SetColorTexture(0.73, 0.61, 0.43, 0.42)
+        end
+        for line = 0, #rankMaps do
+            local cell = JournalText(estimateTip, 12, 0.93, 0.87, 0.76)
+            cell:SetPoint("TOPLEFT", x + 4, tableY - line * tableRowHeight)
+            cell:SetSize(width - 8, tableRowHeight)
+            cell:SetJustifyH(index == 1 and "LEFT" or "CENTER")
+            cell:SetJustifyV("MIDDLE")
+            cell:SetWordWrap(false)
+            if line == 0 then
+                cell:SetText(title)
+                cell:SetTextColor(1, 0.82, 0.41)
+            else
+                tipCells[line][index] = cell
+            end
+        end
+        x = x + width
+    end
+    for line = 1, #rankMaps do
+        local divider = estimateTip:CreateTexture(nil, "ARTWORK")
+        divider:SetPoint("TOPLEFT", 10, tableY - line * tableRowHeight)
+        divider:SetSize(x - 10, 1)
+        divider:SetColorTexture(0.73, 0.61, 0.43, 0.28)
+    end
+    estimateTip:SetSize(x + 10, -tableY + tableRowHeight * (#rankMaps + 1) + 9)
+
     local sortedEstimates, targetRank
     local function ShowEstimates()
         if not sortedEstimates then return end
-        GameTooltip:SetOwner(estimateHover, "ANCHOR_CURSOR")
-        GameTooltip:SetText(("До ранга %d"):format(targetRank))
-        GameTooltip:AddDoubleLine("Поле боя", "Побед / Поражений")
-        for _, counts in ipairs(sortedEstimates) do
-            GameTooltip:AddDoubleLine(battlefields[counts.map].name,
-                ("%s / %s"):format(counts.win and Points(counts.win) or "-", counts.loss and Points(counts.loss) or "-"))
+        tipTitle:SetFormattedText("До ранга %d", targetRank)
+        for index, counts in ipairs(sortedEstimates) do
+            local cells = tipCells[index]
+            cells[1]:SetText(battlefields[counts.map].name)
+            if counts.holiday then
+                cells[1]:SetTextColor(0.46, 1, 0.48)
+            else
+                cells[1]:SetTextColor(0.93, 0.87, 0.76)
+            end
+            cells[2]:SetText(counts.winRate and ("+" .. counts.winRate) or "—")
+            cells[3]:SetText(counts.lossRate and ("+" .. counts.lossRate) or "—")
+            cells[4]:SetText(counts.win and Points(counts.win) or "—")
+            cells[5]:SetText(counts.loss and Points(counts.loss) or "—")
         end
-        ns.StyleTooltipLines(GameTooltip)
-        GameTooltip:Show()
+        estimateTip:Show()
     end
     estimateHover:SetScript("OnEnter", ShowEstimates)
-    estimateHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    estimateHover:SetScript("OnHide", function()
-        if GameTooltip:IsOwned(estimateHover) then GameTooltip:Hide() end
-    end)
+    estimateHover:SetScript("OnLeave", function() estimateTip:Hide() end)
+    estimateHover:SetScript("OnHide", function() estimateTip:Hide() end)
 
     local function Section(label, y)
         local divider = pane:CreateTexture(nil, "OVERLAY")
@@ -1224,12 +1470,54 @@ local function BuildRankPanel(window)
         end
     end
 
-    -- Read faction updates only while the live panel is open.
+    local estimateProgress, lastCalendarMinute, calendarConfirmed, requestedCalendarDay
+    local function RequestRankCalendar()
+        local calendar = C_Calendar
+        if not estimateProgress or RankCalendarRestricted()
+            or not (calendar and calendar.OpenCalendar) then return end
+        local today = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime()
+        local minute = CalendarMinute(today)
+        if not minute then return end
+        local day = math.floor(minute / minutesPerDay)
+        if requestedCalendarDay == day then return end
+        requestedCalendarDay = day
+        if CalendarFrame and CalendarFrame:IsShown() then return end
+        if C_AddOns and C_AddOns.LoadAddOn and C_AddOns.IsAddOnLoaded
+            and not C_AddOns.IsAddOnLoaded("Blizzard_Calendar") then
+            C_AddOns.LoadAddOn("Blizzard_Calendar")
+        end
+        if calendar.SetAbsMonth then
+            calendar.SetAbsMonth(today.month, today.year)
+        end
+        calendar.OpenCalendar()
+    end
+
+    local function RefreshEstimates(force)
+        if not estimateProgress then return end
+        local holidays
+        if samples then
+            holidays = estimateProgress.holidays or {}
+        else
+            local today = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime()
+            local minute = CalendarMinute(today)
+            if not force and calendarConfirmed and minute and minute == lastCalendarMinute then return end
+            lastCalendarMinute = minute
+            holidays, calendarConfirmed = ReadRankHolidays(today, minute)
+        end
+        sortedEstimates, targetRank = EstimateMatches(estimateProgress, holidays), estimateProgress.capRank
+        local best = sortedEstimates[1]
+        estimates:SetFormattedText("Побед %s   /   Поражений %s",
+            best.win and Points(best.win) or "—", best.loss and Points(best.loss) or "—")
+        estimateHover:Show()
+        if estimateTip:IsShown() then ShowEstimates() end
+    end
+
     local function RefreshRank()
         local progress = sampleRank
         if not samples then progress = ReadRankProgress() end
         ring:SetShown(progress ~= nil)
         if not progress then
+            estimateProgress = nil
             rank:SetText("Ранг недоступен")
             points:SetText("")
             caption:SetText("")
@@ -1256,6 +1544,7 @@ local function BuildRankPanel(window)
         end
         local cap = progress.cap
         if not cap or cap <= 0 or not progress.capRank then
+            estimateProgress = nil
             caption:SetText("Предел недели недоступен")
             bar:Hide()
             estimates:SetText("")
@@ -1267,14 +1556,8 @@ local function BuildRankPanel(window)
         bar:SetValue(math.min(progress.total, cap))
         progressText:SetFormattedText("%s / %s", Points(progress.total), Points(cap))
         bar:Show()
-        local guid = not samples and UnitGUID("player") or nil
-        local best, sorted = EstimateMatches(History(), guid, progress)
-        sortedEstimates, targetRank = sorted, progress.capRank
-        estimates:SetFormattedText("Побед %s   /   Поражений %s", best.win and Points(best.win) or "-",
-            best.loss and Points(best.loss) or "-")
-        estimateHover:Show()
-        if GameTooltip:IsOwned(estimateHover) then ShowEstimates() end
-
+        estimateProgress = progress
+        RefreshEstimates(true)
     end
 
     pane:SetScript("OnEvent", function(_, event, id)
@@ -1282,11 +1565,14 @@ local function BuildRankPanel(window)
         if event == "UPDATE_FACTION" or (event == "MAJOR_FACTION_RENOWN_LEVEL_CHANGED" and ns.Number(id) == rankFaction) then
             RefreshRank()
             if event == "UPDATE_FACTION" then RefreshReputation() end
+        elseif event == "CALENDAR_UPDATE_EVENT_LIST" then
+            RefreshEstimates(true)
         elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED"
             or (event == "CURRENCY_DISPLAY_UPDATE" and (id == nil or ns.Number(id) == honorCurrency)) then
             RefreshWallet()
         end
     end)
+    local calendarTicker
     pane:SetScript("OnShow", function(self)
         if not samples then
             self:RegisterEvent("UPDATE_FACTION")
@@ -1295,9 +1581,24 @@ local function BuildRankPanel(window)
             self:RegisterEvent("BANKFRAME_OPENED")
             self:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
             self:RegisterEvent("CURRENCY_DISPLAY_UPDATE")
+            self:RegisterEvent("CALENDAR_UPDATE_EVENT_LIST")
+            calendarTicker = C_Timer.NewTicker(5, function()
+                RequestRankCalendar()
+                RefreshEstimates()
+            end)
+            C_Timer.After(0, function()
+                if calendarTicker and self:IsVisible() then RequestRankCalendar() end
+            end)
         end
     end)
-    pane:SetScript("OnHide", pane.UnregisterAllEvents)
+    pane:SetScript("OnHide", function(self)
+        self:UnregisterAllEvents()
+        estimateTip:Hide()
+        if calendarTicker then
+            calendarTicker:Cancel()
+            calendarTicker = nil
+        end
+    end)
     return pane, function()
         RefreshRank()
         RefreshWallet()

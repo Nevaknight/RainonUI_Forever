@@ -2,7 +2,7 @@
 ## Title: RainonUI_Forever
 ## Notes: RainonUI для World of Warcraft: Forever
 ## Author: Rainon
-## Version: 0.7.0
+## Version: 0.7.1
 ## IconTexture: Interface\AddOns\RainonUI_Forever\Media\logo
 ## SavedVariables: RainonUIForeverDB
 ## OptionalDeps: Auctionator, Baganator, EllesmereUI, ForeverDungeonJournal, Questie, Syndicator
@@ -24,15 +24,18 @@ ItemNotesData.lua
 ItemNotes.lua
 DungeonLootRanksData.lua
 DungeonLootRanks.lua
+PvPLootJournal.lua
 DungeonLootCatalog.lua
 QuestReminders.xml
 QuestReminders.lua
 Professions.lua
 Activity.lua
 ArathiCallouts.lua
+WarsongCarriers.lua
 BattleTimers.lua
 FloatingText.lua
 #@do-not-package@
+DungeonSetUpgradeTest.lua
 DungeonLootPreview.lua
 LocalData.lua
 WaylaidTestData.lua

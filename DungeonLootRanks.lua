@@ -62,6 +62,7 @@ end
 local function AddRanks(tooltip, data)
     if not itemTooltips[tooltip] or tooltip:IsForbidden() then return end
     local owner = tooltip:GetOwner()
+    if owner and owner.rainonPvPLoot then return end
     local fromWindow = owner and owner.rainonDungeonLootID
     local id = data and ns.Number(data.id)
     if not id then

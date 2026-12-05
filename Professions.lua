@@ -115,11 +115,14 @@ ns.AddSetting("craftTimer", "Таймер крафта", ApplyCraftTimer, true, 
 })
 ns.On("PLAYER_LOGIN", ApplyCraftTimer)
 
+local dedicatedStudy = { key = "dedicatedStudy", spell = 1225469, name = "Dedicated Study", icon = 133740,
+    duration = 23 * 3600 }
 local recipes = {
     { key = "mooncloth", spell = 18560, profession = 197, name = "Луноткань", icon = 132895,
         duration = 95 * 3600 },
     { key = "arcanite", spell = 17187, profession = 171, name = "Арканитовый слиток", icon = 134459,
         duration = 47 * 3600 },
+    dedicatedStudy,
 }
 local refreshPage, refreshTracker, refreshReminder, nextReminder
 
@@ -455,16 +458,29 @@ end
 
 ns.AddSetting("mooncloth", "Готовность луноткани", RefreshCooldowns, true, "professions", { icon = recipes[1].icon })
 ns.AddSetting("arcanite", "Готовность арканита", RefreshCooldowns, true, "professions", { icon = recipes[2].icon })
-ns.On("PLAYER_LOGIN", function()
-    refreshReminder = UpdateReadyWindow
-    if ns.db.characters and ns.db.characters[UnitGUID("player")] then ns.CurrentProfessionCharacter() end
-    RefreshCooldowns()
-end)
+ns.AddSetting(dedicatedStudy.key, "Готовность Dedicated Study", RefreshCooldowns, true, "professions", {
+    icon = dedicatedStudy.icon,
+})
 
 local tracker, pendingRead, professionOpen
 
 local function HasOpenProfession()
     return professionOpen and ProfessionsFrame and ProfessionsFrame:IsVisible() and C_TradeSkillUI
+end
+
+local function ReadSpellCooldown(spell)
+    if not C_Spell or not C_Spell.GetSpellCooldown then return end
+    local info = C_Spell.GetSpellCooldown(spell)
+    if not info or (issecretvalue and issecretvalue(info)) then return end
+    local start, duration = ns.Number(info.startTime), ns.Number(info.duration)
+    if not start or not duration then return end
+    if start == 0 then return 0 end
+    if duration <= 2 then return 0, true end
+
+    local remaining = start + duration - GetTime()
+    -- Game uptime may wrap at 2^32 milliseconds.
+    if remaining > duration + 1 then remaining = remaining % 4294967.296 end
+    if remaining <= duration + 1 then return math.max(0, remaining) end
 end
 
 local function ReadRecipeCooldown(trade, recipe)
@@ -475,18 +491,64 @@ local function ReadRecipeCooldown(trade, recipe)
         remaining = ns.Number(remaining)
         if remaining then return math.max(0, remaining) end
     end
-    if not C_Spell or not C_Spell.GetSpellCooldown then return end
-    local info = C_Spell.GetSpellCooldown(recipe.spell)
-    if not info or (issecretvalue and issecretvalue(info)) then return end
-    local start, duration = ns.Number(info.startTime), ns.Number(info.duration)
-    if not start or not duration then return end
-    if start == 0 or duration <= 2 then return 0 end
-
-    local remaining = start + duration - GetTime()
-    -- Game uptime may wrap at 2^32 milliseconds.
-    if remaining > duration + 1 then remaining = remaining % 4294967.296 end
-    if remaining <= duration + 1 then return math.max(0, remaining) end
+    return ReadSpellCooldown(recipe.spell)
 end
+
+local studyKnown, pendingStudyRead, studyCastAt
+
+local function ReadDedicatedStudy()
+    local guid = UnitGUID("player")
+    local isKnown = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsPlayerSpell or IsSpellKnown
+    if not guid or not isKnown then return end
+    local known = isKnown(dedicatedStudy.spell)
+    if (issecretvalue and issecretvalue(known)) or type(known) ~= "boolean" then return end
+    studyKnown = known
+
+    local now = GetServerTime()
+    -- The successful cast can arrive before the client starts reporting its new cooldown.
+    local waitingForCast = studyCastAt and now - studyCastAt < 3
+    local character = ns.db.characters and ns.db.characters[guid]
+    if not known then
+        if waitingForCast or not (character and character[dedicatedStudy.key]) then return end
+        character[dedicatedStudy.key] = nil
+        return true
+    end
+
+    character = character or ns.CurrentProfessionCharacter()
+    if not character then return end
+    local snapshot = character[dedicatedStudy.key] or {}
+    character[dedicatedStudy.key] = snapshot
+    local ok, remaining, globalCooldown = pcall(ReadSpellCooldown, dedicatedStudy.spell)
+    if not ok or remaining == nil or globalCooldown or (remaining == 0 and waitingForCast) then return end
+    local previous = ns.Number(snapshot.readyAt)
+    local readyAt = math.ceil(now + remaining)
+    if previous then
+        if remaining == 0 and previous <= now then return end
+        if remaining > 0 and math.abs(previous - readyAt) <= 1 then return end
+    end
+    snapshot.readyAt, snapshot.at = readyAt, now
+    return true
+end
+
+local function ScheduleStudyRead()
+    if pendingStudyRead then return end
+    pendingStudyRead = C_Timer.NewTimer(0.3, function()
+        pendingStudyRead = nil
+        if ReadDedicatedStudy() then RefreshCooldowns() end
+    end)
+end
+
+ns.On("PLAYER_LOGIN", function()
+    refreshReminder = UpdateReadyWindow
+    if ns.db.characters and ns.db.characters[UnitGUID("player")] then ns.CurrentProfessionCharacter() end
+    ReadDedicatedStudy()
+    RefreshCooldowns()
+end)
+ns.On("PLAYER_ENTERING_WORLD", ScheduleStudyRead)
+ns.On("SPELLS_CHANGED", ScheduleStudyRead)
+ns.On("SPELL_UPDATE_COOLDOWN", function()
+    if studyKnown then ScheduleStudyRead() end
+end)
 
 local function ReadCooldowns()
     if not HasOpenProfession() then return end
@@ -569,10 +631,14 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
             local character = ns.CurrentProfessionCharacter()
             if not character then return end
             local now = GetServerTime()
-            -- A successful craft gives us a deadline without querying the game.
+            -- A successful cast gives us a deadline while the client updates its cooldown.
             character[recipe.key] = { readyAt = now + recipe.duration, at = now }
+            if recipe == dedicatedStudy then
+                studyKnown, studyCastAt = true, now
+                ScheduleStudyRead()
+            end
             RefreshCooldowns()
-            ScheduleRead()
+            if recipe.profession then ScheduleRead() end
             return
         end
     end

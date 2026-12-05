@@ -3,14 +3,13 @@
 /CrateData.lua
 /LocalTests.lua
 /ActivityTests.lua
-/QuestNavigationTest.lua
-/QuestNavigationTest.xml
 /Archive/
 /Mooncloth.lua
 /WaylaidTest.lua
 /WaylaidTestData.lua
 /BoatRoutes.lua
 /DungeonLootPreview.lua
+/DungeonSetUpgradeTest.lua
 /Media/ExpresswayLocal.TTF
 Libs/
 .claude/

@@ -8,6 +8,7 @@ local instance, dismissed
 local Draw
 local minScale, maxScale, scaleStep = 60, 160, 10
 local minimumWidth, sideInset, firstRowTop, sectionGap = 310, 12, 36, 6
+local carrierWidth = minimumWidth - 2 * sideInset
 local colors = {
     alliance = {0.18, 0.42, 0.78}, horde = {0.66, 0.19, 0.16}, neutral = {0.61, 0.44, 0.16},
 }
@@ -204,8 +205,11 @@ local function CreateView(view)
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function(self)
-        if view == live and ns.ArathiCalloutsLocked() then return end
-        if view == live then ns.PositionArathiCallouts() end
+        if view == live and (ns.ArathiCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
+        if view == live then
+            ns.PositionArathiCallouts()
+            ns.PositionWarsongCarriers()
+        end
         view.dragging = true
         self:StartMoving()
     end)
@@ -227,6 +231,7 @@ local function CreateView(view)
         panel:Hide()
         if view == live then
             ns.PositionArathiCallouts()
+            ns.PositionWarsongCarriers()
             dismissed = true
         else
             view.examples = nil
@@ -235,7 +240,7 @@ local function CreateView(view)
         end
     end)
     local function ChangeScale(step)
-        if view == live and ns.ArathiCalloutsLocked() then return end
+        if view == live and (ns.ArathiCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
         ns.db.battleTimerScale = ScalePercent(ScalePercent(ns.db.battleTimerScale) + step)
         ns.RefreshBattleTimerLayout()
     end
@@ -280,10 +285,14 @@ local function CreateView(view)
     end
 end
 
-local function DrawView(view, list, now, layoutChanged, callouts)
-    if #list == 0 and not view.towers and not callouts then
+local function DrawView(view, list, now, layoutChanged, callouts, carriers)
+    carriers = carriers or view.carrierPreview
+    if #list == 0 and not view.towers and not callouts and not carriers then
         if view.panel then view.panel:Hide() end
-        if view == live then ns.PositionArathiCallouts() end
+        if view == live then
+            ns.PositionArathiCallouts()
+            ns.PositionWarsongCarriers()
+        end
         return
     end
     if not view.panel then
@@ -317,9 +326,18 @@ local function DrawView(view, list, now, layoutChanged, callouts)
             titleWidth = panel.TitleContainer.TitleText:GetUnboundedStringWidth() + view.titleButtonsWidth + 2 * scaleWidth
         end
         local width = math.min(screenWidth, math.max(minimumWidth, titleWidth, contentWidth + 2 * sideInset))
+        if view == live and ns.WarsongCarriersLocked() then width = panel:GetWidth() end
         panel:SetWidth(width)
         local calloutTop = top
         if callouts then top = top + ns.ArathiCalloutHeight + sectionGap end
+        if carriers then
+            top = top + ns.WarsongCarrierHeight + sectionGap
+            if view ~= live then
+                ns.DrawWarsongCarrierPreview(panel, sideInset, firstRowTop, math.min(carrierWidth, width - 2 * sideInset))
+            end
+        elseif panel.warsongCarrierPreview then
+            panel.warsongCarrierPreview:Hide()
+        end
         top = DrawTowerRows(view, width - 2 * sideInset, top)
         for _, group in ipairs(groups) do
             local heading = headings[group]
@@ -356,7 +374,15 @@ local function DrawView(view, list, now, layoutChanged, callouts)
         end
         panel:SetHeight(top + 9)
         panel:Show()
-        if view == live then ns.PositionArathiCallouts(callouts and not view.dragging and panel or nil, calloutTop) end
+        if view == live then
+            ns.PositionArathiCallouts(callouts and not view.dragging and panel or nil, calloutTop)
+            ns.PositionWarsongCarriers(carriers and not view.dragging and panel or nil,
+                sideInset, firstRowTop, math.min(carrierWidth, width - 2 * sideInset))
+            if carriers and not view.dragging then
+                local nativeDuringCombat = InCombatLockdown() and not ns.WarsongCarriersLocked()
+                panel:SetShown(ns.WarsongHasCarriers() or (nativeDuringCombat and #list > 0))
+            end
+        end
     end
     for _, row in ipairs(rows) do
         if not row.timer then break end
@@ -374,10 +400,12 @@ end
 
 Draw = function(layoutChanged)
     local callouts = instance == 529 and ns.Enabled("arathiCalloutButtons")
+    local carriers = instance == 489 and ns.Enabled("warsongFlagCarriers")
     local showTimers = ns.Enabled("battleTimers")
-    if previewCount > 0 or dismissed or not (showTimers or callouts) then
+    if previewCount > 0 or dismissed or not (showTimers or callouts or carriers) then
         if live.panel then live.panel:Hide() end
         ns.PositionArathiCallouts()
+        ns.PositionWarsongCarriers()
         return
     end
     local now = GetTime()
@@ -387,7 +415,11 @@ Draw = function(layoutChanged)
             layoutChanged = true
         end
     end
-    DrawView(live, showTimers and timers or emptyTimers, now, layoutChanged, callouts)
+    DrawView(live, showTimers and timers or emptyTimers, now, layoutChanged, callouts, carriers)
+end
+
+function ns.RefreshWarsongCarrierVisibility()
+    if instance == 489 and ns.Enabled("warsongFlagCarriers") then Draw(true) end
 end
 
 local function SetTimer(key, label, seconds, side, total, poi, poiID, hold)
@@ -473,13 +505,14 @@ function ns.ShowBattleTimerPreview(battlegrounds)
             previews[i] = view
         end
         view.examples, view.column, view.towers = battlefield.timers, battlefield.column, battlefield.towers
+        view.carrierPreview = battlefield.carrierPreview
     end
     Draw(true)
     LayoutPreviews()
 end
 
 function ns.RefreshBattleTimerLayout()
-    if live.panel then
+    if live.panel and not ns.WarsongCarriersLocked() then
         ApplyScale(live)
         RestorePanelPosition(live)
     end
@@ -921,7 +954,8 @@ function ns.SyncBattleTimers()
     if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp") then CancelStartSound() end
     if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp")
         or not (ns.Enabled("battleTimers") or HasVoiceForMap(map)
-            or (map == 529 and ns.Enabled("arathiCalloutButtons"))) then
+            or (map == 529 and ns.Enabled("arathiCalloutButtons"))
+            or (map == 489 and ns.Enabled("warsongFlagCarriers"))) then
         Stop()
         return
     end
@@ -1010,7 +1044,13 @@ ns.On("PLAYER_ENTERING_WORLD", ns.SyncBattleTimers)
 ns.On("PVP_MATCH_ACTIVE", ns.SyncBattleTimers)
 ns.On("PVP_MATCH_ACTIVE", CancelStartSound)
 ns.On("PLAYER_REGEN_ENABLED", function()
-    if instance == 529 and ns.Enabled("arathiCalloutButtons") then Draw(true) end
+    if live.panel then
+        ApplyScale(live)
+        Draw(true)
+    end
+end)
+ns.On("ADDON_LOADED", function(addon)
+    if addon == "Blizzard_Deprecated_ArenaUI" and instance == 489 and ns.Enabled("warsongFlagCarriers") then Draw(true) end
 end)
 ns.On("PLAYER_LEAVING_WORLD", Stop)
 ns.On("PLAYER_LEAVING_WORLD", ResetStartSound)
