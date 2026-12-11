@@ -195,9 +195,11 @@ function ns.StyleTooltipLines(tooltip, first)
 end
 
 local settings = {}
+local settingDefaults = {}
 local extraOptions = {}
 function ns.AddSetting(key, label, changed, optIn, tab, style)
     settings[#settings + 1] = { key = key, label = label, changed = changed, optIn = optIn, tab = tab, style = style }
+    settingDefaults[key] = style and style.defaultEnabled
 end
 
 function ns.AddOptions(builder)
@@ -205,7 +207,10 @@ function ns.AddOptions(builder)
 end
 
 function ns.Enabled(key)
-    return ns.db and ns.db.features[key] == true
+    if not ns.db then return false end
+    local value = ns.db.features[key]
+    if value == nil and settingDefaults[key] then return settingDefaults[key]() == true end
+    return value == true
 end
 
 local panel, minimapButton
@@ -449,7 +454,7 @@ ns.On("ADDON_LOADED", function(name)
     ns.db.rest = ns.db.rest or {}
     ns.db.restCharacters = ns.db.restCharacters or {}
     for _, option in ipairs(settings) do
-        if ns.db.features[option.key] == nil then
+        if ns.db.features[option.key] == nil and not settingDefaults[option.key] then
             ns.db.features[option.key] = not option.optIn
         end
     end

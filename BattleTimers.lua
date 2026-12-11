@@ -205,9 +205,9 @@ local function CreateView(view)
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function(self)
-        if view == live and (ns.ArathiCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
+        if view == live and (ns.BattleCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
         if view == live then
-            ns.PositionArathiCallouts()
+            ns.PositionBattleCallouts()
             ns.PositionWarsongCarriers()
         end
         view.dragging = true
@@ -227,10 +227,10 @@ local function CreateView(view)
     close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, 0)
     FitPanelCorners(panel)
     close:SetScript("OnClick", function()
-        if view == live and ns.ArathiCalloutsLocked() then return end
+        if view == live and ns.BattleCalloutsLocked() then return end
         panel:Hide()
         if view == live then
-            ns.PositionArathiCallouts()
+            ns.PositionBattleCallouts()
             ns.PositionWarsongCarriers()
             dismissed = true
         else
@@ -240,7 +240,7 @@ local function CreateView(view)
         end
     end)
     local function ChangeScale(step)
-        if view == live and (ns.ArathiCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
+        if view == live and (ns.BattleCalloutsLocked() or ns.WarsongCarriersLocked()) then return end
         ns.db.battleTimerScale = ScalePercent(ScalePercent(ns.db.battleTimerScale) + step)
         ns.RefreshBattleTimerLayout()
     end
@@ -290,7 +290,7 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
     if #list == 0 and not view.towers and not callouts and not carriers then
         if view.panel then view.panel:Hide() end
         if view == live then
-            ns.PositionArathiCallouts()
+            ns.PositionBattleCallouts()
             ns.PositionWarsongCarriers()
         end
         return
@@ -329,7 +329,7 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
         if view == live and ns.WarsongCarriersLocked() then width = panel:GetWidth() end
         panel:SetWidth(width)
         local calloutTop = top
-        if callouts then top = top + ns.ArathiCalloutHeight + sectionGap end
+        if callouts then top = top + ns.GetBattleCalloutHeight(callouts) + sectionGap end
         if carriers then
             top = top + ns.WarsongCarrierHeight + sectionGap
             if view ~= live then
@@ -375,7 +375,7 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
         panel:SetHeight(top + 9)
         panel:Show()
         if view == live then
-            ns.PositionArathiCallouts(callouts and not view.dragging and panel or nil, calloutTop)
+            ns.PositionBattleCallouts(callouts and not view.dragging and panel or nil, calloutTop, callouts)
             ns.PositionWarsongCarriers(carriers and not view.dragging and panel or nil,
                 sideInset, firstRowTop, math.min(carrierWidth, width - 2 * sideInset))
             if carriers and not view.dragging then
@@ -399,12 +399,12 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
 end
 
 Draw = function(layoutChanged)
-    local callouts = instance == 529 and ns.Enabled("arathiCalloutButtons")
+    local callouts = ns.GetBattleCalloutMap(instance)
     local carriers = instance == 489 and ns.Enabled("warsongFlagCarriers")
     local showTimers = ns.Enabled("battleTimers")
     if previewCount > 0 or dismissed or not (showTimers or callouts or carriers) then
         if live.panel then live.panel:Hide() end
-        ns.PositionArathiCallouts()
+        ns.PositionBattleCallouts()
         ns.PositionWarsongCarriers()
         return
     end
@@ -954,7 +954,7 @@ function ns.SyncBattleTimers()
     if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp") then CancelStartSound() end
     if kind ~= "pvp" or not ns.IsForeverBattlefield(map) or not ns.Enabled("pvp")
         or not (ns.Enabled("battleTimers") or HasVoiceForMap(map)
-            or (map == 529 and ns.Enabled("arathiCalloutButtons"))
+            or ns.GetBattleCalloutMap(map)
             or (map == 489 and ns.Enabled("warsongFlagCarriers"))) then
         Stop()
         return

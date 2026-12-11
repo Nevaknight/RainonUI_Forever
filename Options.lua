@@ -131,7 +131,9 @@ local function MakeCheck(page, option, x, y, width, refresh)
     local check = CreateFrame("CheckButton", nil, page)
     check:SetWidth(width)
     check:SetPoint("TOPLEFT", x, y)
-    MakeEntry(check, style.title or option.label, style.detail, style.icon or 134400, style.atlas, style.wrapTitle)
+    local icon = style.icon
+    if type(icon) == "function" then icon = icon() end
+    MakeEntry(check, style.title or option.label, style.detail, icon or 134400, style.atlas, style.wrapTitle)
 
     local box = check:CreateTexture(nil, "ARTWORK")
     box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
@@ -260,7 +262,9 @@ function ns.BuildBattleVoiceOptions(page, bookText, y)
     ns.SetupTextMenu(dropdown, function(_, menu)
         for _, battlefield in ipairs(ns.BattleVoiceMaps) do
             local map = battlefield.id
-            local submenu = menu:CreateButton(battlefield.label)
+            local icon = ns.GetBattlefieldCurrencyIcon(map)
+            local label = icon and ("|T%d:16:16|t %s"):format(icon, battlefield.label) or battlefield.label
+            local submenu = menu:CreateButton(label)
             for _, faction in ipairs(ns.BattleVoiceFactions) do
                 local side = faction.key
                 submenu:CreateTitle(faction.label)
@@ -356,6 +360,66 @@ local function CoinAlertThresholdOptions(page, check)
     apply:SetPoint("LEFT", input, "RIGHT", 8, 0)
     apply:SetText("Применить")
     apply:SetScript("OnClick", Apply)
+end
+
+function ns.BuildPvPAlertOptions(page, bookText, y, currencies)
+    local heading = bookText(page, "SystemFont_Large", "Напоминание потратить PvP валюту")
+    heading:SetPoint("TOPLEFT", 0, y)
+    local currencyLabel = bookText(page, "SystemFont_Med1", "Валюта")
+    currencyLabel:SetPoint("TOPLEFT", page, "TOPLEFT", 0, y - 28)
+    local greenLabel = bookText(page, "SystemFont_Med1", "Зелёное")
+    greenLabel:SetPoint("TOP", page, "TOPLEFT", 267, y - 28)
+    local redLabel = bookText(page, "SystemFont_Med1", "Красное")
+    redLabel:SetPoint("TOP", page, "TOPLEFT", 343, y - 28)
+    y = y - 62
+
+    for _, currency in ipairs(currencies) do
+        local key = currency.key
+        local icon = page:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(20, 20)
+        icon:SetPoint("LEFT", page, "TOPLEFT", 0, y)
+        icon:SetTexture(currency.icon)
+        local label = bookText(page, "SystemFont_Med1", currency.name)
+        label:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+
+        local function ThresholdInput(x)
+            local input = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+            input:SetSize(65, 24)
+            input:SetPoint("CENTER", page, "TOPLEFT", x, y)
+            input:SetAutoFocus(false)
+            input:SetNumeric(true)
+            return input
+        end
+        local green, red = ThresholdInput(267), ThresholdInput(343)
+        local function Restore()
+            local warningAt, urgentAt = ns.GetPvPAlertThresholds(key)
+            green:ClearFocus()
+            red:ClearFocus()
+            green:SetNumber(warningAt)
+            red:SetNumber(urgentAt)
+        end
+        local function Apply()
+            if not ns.SetPvPAlertThresholds(key, green:GetNumber(), red:GetNumber()) then
+                ns.PrintCombatMessage("Введите два целых положительных числа. Зелёный порог должен быть ниже красного.", true)
+                return
+            end
+            Restore()
+        end
+        for _, input in ipairs({green, red}) do
+            input:SetScript("OnEnterPressed", Apply)
+            input:SetScript("OnEscapePressed", Restore)
+        end
+        green:SetScript("OnHide", Restore)
+        Restore()
+
+        local apply = ns.CreateTextButton(page, "UIPanelButtonTemplate")
+        apply:SetSize(86, 24)
+        apply:SetPoint("LEFT", red, "RIGHT", 5, 0)
+        apply:SetText("Применить")
+        apply:SetScript("OnClick", Apply)
+        y = y - 31
+    end
+    return y - 12
 end
 
 -- Spell IDs identify the entries across locales. Macro names must fit 16 characters including the prefix.

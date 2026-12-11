@@ -1,6 +1,6 @@
 local _, ns = ...
 
--- Encounter IDs for Forever dungeon bosses that award currency 3469, from NovaInstanceTracker.
+-- Encounter IDs for Forever dungeon bosses that award currency 3469, from NovaInstanceTracker 2.38.
 local coinEncounters = {
     [329] = {2797, 472, 2798, 474, 476, 475, 477, 478, 480, 479, 481, 482, 483, 484},
     [289] = {2805, 2804, 2811, 2809, 2813, 2810, 2803, 2802, 2808, 2812, 2807, 2806, 2801},
@@ -29,7 +29,16 @@ local function CreateReminderBox()
 end
 
 local function WriteReminder(box, label, alert)
-    label:SetFormattedText("|T%d:20:20|t %s", alert.icon, alert.text)
+    local text = alert.text
+    if alert.markAmount then
+        local name = C_Item.GetItemNameByID(alert.key)
+        if not name or name == "" then
+            C_Item.RequestLoadItemDataByID(alert.key)
+            name = alert.markFallback
+        end
+        text = ("%s %d / 30"):format(name, alert.markAmount)
+    end
+    label:SetFormattedText("|T%d:20:20|t %s", alert.icon, text)
     label:SetTextColor(unpack(alert.color))
     FitReminder(box, label)
 end
@@ -157,9 +166,10 @@ ns.On("ENCOUNTER_END", function(encounter, _, _, _, success)
         end
     end
 end)
-ns.On("CHAT_MSG_CURRENCY", function(message)
-    if type(message) == "string" and not (issecretvalue and issecretvalue(message))
-        and tonumber(message:match("currency:(%d+)")) == coinCurrency then HideBossReminder() end
+ns.On("CURRENCY_DISPLAY_UPDATE", function(currencyID, _, quantityChange)
+    if ns.Number(currencyID) == coinCurrency and (ns.Number(quantityChange) or 0) > 0 then
+        HideBossReminder()
+    end
 end)
 ns.On("PLAYER_LEAVING_WORLD", HideBossReminder)
 
@@ -190,18 +200,38 @@ local function MarkIcon(field)
     return C_Item.GetItemIconByID and C_Item.GetItemIconByID(field.mark) or field.icon
 end
 
+function ns.GetBattlefieldCurrencyIcon(map)
+    local field = battlefields[map]
+    return field and MarkIcon(field)
+end
+
 local function MarkCount(field)
     if field and C_Item.GetItemCount then
         return ns.Number(C_Item.GetItemCount(field.mark, true, false, false, false))
     end
 end
 
-local function PvPAlert(key, icon, tier, amount)
+local function IsCoinThreshold(value)
+    return value and value >= 1 and value < math.huge and value == math.floor(value)
+end
+
+function ns.GetPvPAlertThresholds(key)
+    local thresholds = ns.db.pvpAlertThresholds
+    local saved = thresholds and thresholds[key]
+    if saved then
+        local green, red = ns.Number(saved.green), ns.Number(saved.red)
+        if IsCoinThreshold(green) and IsCoinThreshold(red) and green < red then return green, red end
+    end
+    if key == "honor" then return 20000, 23000 end
+    return 20, 25
+end
+
+local function PvPAlert(key, icon, tier, amount, markFallback)
     return {key = key, icon = icon, color = alertColors[tier],
         movable = key == "honor" or tier == 2, greenMark = amount ~= nil and tier == 1,
         seconds = amount and tier == 1 and 30 or nil,
-        text = amount and ("%s %d / 30"):format(tier == 2 and "Потрать жетоны!" or "Жетоны", amount)
-            or (tier == 2 and "Потрать валюту!" or "Потратить валюту?")}
+        markAmount = amount, markFallback = markFallback,
+        text = tier == 2 and "Потрать валюту!" or "Потратить валюту?"}
 end
 
 local function CheckAlert(guid, key, icon, amount, warningAt, urgentAt)
@@ -248,9 +278,21 @@ local function ShowUrgentMark(index, alert)
         local box = notice.box
         box:SetPoint("TOP", UIParent, "CENTER", 0, -32 - (index - 1) * (box:GetHeight() + 4))
     end
+    notice.alert = alert
     WriteReminder(notice.box, notice.label, alert)
     notice.box:Show()
 end
+
+ns.On("ITEM_DATA_LOAD_RESULT", function(itemID, success)
+    if not success then return end
+    local notice = urgentMarks[itemID]
+    local refreshShowing = showing and showing.key == itemID and showing.markAmount
+    local refreshUrgent = notice and notice.box:IsShown()
+    if (refreshShowing or refreshUrgent) and C_Item.GetItemNameByID(itemID) then
+        if refreshShowing then WriteReminder(reminder, reminderLabel, showing) end
+        if refreshUrgent then WriteReminder(notice.box, notice.label, notice.alert) end
+    end
+end)
 
 local function ClearMarkAlerts()
     wipe(lastMarks)
@@ -274,16 +316,17 @@ local function CheckMarkAlerts()
         local amount = MarkCount(field)
         if amount and amount ~= lastMarks[map] then
             lastMarks[map] = amount
-            if amount >= 25 then
+            local green, red = ns.GetPvPAlertThresholds(key)
+            if amount >= red then
                 ClearReminder(key, true)
-                ShowUrgentMark(index, PvPAlert(key, MarkIcon(field), 2, amount))
+                ShowUrgentMark(index, PvPAlert(key, MarkIcon(field), 2, amount, field.name))
             else
                 local notice = urgentMarks[key]
                 if notice then notice.box:Hide() end
-                if amount < 20 then
+                if amount < green then
                     ClearReminder(key, true)
                 else
-                    local alert = PvPAlert(key, MarkIcon(field), 1, amount)
+                    local alert = PvPAlert(key, MarkIcon(field), 1, amount, field.name)
                     if showing and showing.key == key and not showing.preview then
                         showing = alert
                         WriteReminder(reminder, reminderLabel, alert)
@@ -299,10 +342,6 @@ local function CheckMarkAlerts()
             end
         end
     end
-end
-
-local function IsCoinThreshold(value)
-    return value and value >= 1 and value < math.huge and value == math.floor(value)
 end
 
 function ns.GetCoinAlertThreshold()
@@ -363,15 +402,32 @@ local function CheckHonorAlert(currencyID)
     local info = C_CurrencyInfo.GetCurrencyInfo(honorCurrency)
     if guid and info then
         CheckAlert(guid, "honor", info.iconFileID or 2173919,
-            ns.Number(info.quantity), 20000, 23000)
+            ns.Number(info.quantity), ns.GetPvPAlertThresholds("honor"))
     end
+end
+
+function ns.SetPvPAlertThresholds(key, green, red)
+    green, red = ns.Number(green), ns.Number(red)
+    if not IsCoinThreshold(green) or not IsCoinThreshold(red) or green >= red then return false end
+    ns.db.pvpAlertThresholds = ns.db.pvpAlertThresholds or {}
+    ns.db.pvpAlertThresholds[key] = { green = green, red = red }
+    if key == "honor" then
+        CheckHonorAlert()
+    else
+        for _, map in ipairs(markOrder) do
+            if battlefields[map].mark == key then lastMarks[map] = nil; break end
+        end
+        CheckMarkAlerts()
+    end
+    return true
 end
 
 function ns.ShowPvPAlertPreview(honor, urgent)
     local field = battlefields[529]
-    local icon = honor and 2173919 or field.icon
+    local icon = honor and 2173919 or MarkIcon(field)
+    local green, red = ns.GetPvPAlertThresholds(field.mark)
     QueueReminder(PvPAlert(honor and "honor" or field.mark, icon, urgent and 2 or 1,
-        not honor and (urgent and 25 or 20) or nil), true)
+        not honor and (urgent and red or green) or nil, field.name), true)
 end
 
 ns.AddSetting("pvpMarkAlert", "Лимит жетонов", function()
@@ -381,13 +437,13 @@ ns.AddSetting("pvpMarkAlert", "Лимит жетонов", function()
         ClearMarkAlerts()
     end
 end, false, "pvp", {
-    icon = battlefields[529].icon,
-    tooltip = "От 20 жетонов - 30 секунд один раз за вход. От 25 - пока жетонов не станет меньше 25. Лимит - 30.",
+    icon = function() return ns.GetBattlefieldCurrencyIcon(529) end,
+    tooltip = "Зелёное напоминание видно 30 секунд один раз за вход. Красное видно до падения ниже порога. Лимит - 30.",
 })
 ns.AddSetting("pvpHonorAlert", "Лимит чести", function()
     if ns.Enabled("pvpHonorAlert") then CheckHonorAlert() else ClearReminder("honor", true) end
 end, false, "pvp", {
-    icon = 2173919, tooltip = "Напоминания при 20 000 и 23 000 очках чести.",
+    icon = 2173919, tooltip = "Напоминания при достижении зелёного и красного порогов чести.",
 })
 ns.On("PLAYER_ENTERING_WORLD", function(initialLogin)
     if initialLogin then
@@ -724,7 +780,15 @@ table.insert(ns.tabsAfterGeneral, {
         local faction = UnitFactionGroup("player") == "Alliance" and "Alliance" or "Horde"
         return "Interface/ICONS/INV_SideTab_Honor_" .. faction .. "_c60"
     end,
-    afterSettings = ns.BuildBattleVoiceOptions,
+    afterSettings = function(page, bookText, y)
+        local currencies = {{key = "honor", name = "Честь", icon = 2173919}}
+        for _, map in ipairs(markOrder) do
+            local field = battlefields[map]
+            currencies[#currencies + 1] = {key = field.mark, name = field.name, icon = ns.GetBattlefieldCurrencyIcon(map)}
+        end
+        y = ns.BuildPvPAlertOptions(page, bookText, y, currencies)
+        return ns.BuildBattleVoiceOptions(page, bookText, y)
+    end,
 })
 ns.On("PLAYER_ENTERING_WORLD", SyncBattle)
 ns.On("PLAYER_LEAVING_WORLD", LeaveBattle)
@@ -751,6 +815,24 @@ local function AmountPattern(format)
     end)
     return "^" .. pattern .. "$"
 end
+local currencyGainPatterns = {}
+for _, key in ipairs({"CURRENCY_GAINED", "CURRENCY_GAINED_MULTIPLE", "CURRENCY_GAINED_MULTIPLE_BONUS"}) do
+    local format = _G[key]
+    if type(format) == "string" and format ~= "" then
+        currencyGainPatterns[#currencyGainPatterns + 1] = AmountPattern(format)
+    end
+end
+ns.On("CHAT_MSG_CURRENCY", function(message)
+    if (issecretvalue and issecretvalue(message)) or type(message) ~= "string"
+        or tonumber(message:match("currency:(%d+)")) ~= coinCurrency then return end
+    for _, pattern in ipairs(currencyGainPatterns) do
+        if message:find(pattern) then
+            HideBossReminder()
+            return
+        end
+    end
+end)
+
 local repPatterns = {}
 for _, key in ipairs({"FACTION_STANDING_INCREASED", "FACTION_STANDING_INCREASED_BONUS",
     "FACTION_STANDING_INCREASED_ACH_BONUS", "FACTION_STANDING_INCREASED_DOUBLE_BONUS",

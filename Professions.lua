@@ -458,11 +458,14 @@ end
 
 ns.AddSetting("mooncloth", "Готовность луноткани", RefreshCooldowns, true, "professions", { icon = recipes[1].icon })
 ns.AddSetting("arcanite", "Готовность арканита", RefreshCooldowns, true, "professions", { icon = recipes[2].icon })
+local studyKnown, pendingStudyRead, studyCastAt
+
 ns.AddSetting(dedicatedStudy.key, "Готовность Dedicated Study", RefreshCooldowns, true, "professions", {
     icon = dedicatedStudy.icon,
+    defaultEnabled = function() return studyKnown end,
 })
 
-local tracker, pendingRead, professionOpen
+local tracker, pendingRead, professionOpen, positionTracker
 
 local function HasOpenProfession()
     return professionOpen and ProfessionsFrame and ProfessionsFrame:IsVisible() and C_TradeSkillUI
@@ -494,15 +497,16 @@ local function ReadRecipeCooldown(trade, recipe)
     return ReadSpellCooldown(recipe.spell)
 end
 
-local studyKnown, pendingStudyRead, studyCastAt
-
 local function ReadDedicatedStudy()
     local guid = UnitGUID("player")
     local isKnown = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsPlayerSpell or IsSpellKnown
     if not guid or not isKnown then return end
     local known = isKnown(dedicatedStudy.spell)
     if (issecretvalue and issecretvalue(known)) or type(known) ~= "boolean" then return end
-    studyKnown = known
+    if studyKnown ~= known then
+        studyKnown = known
+        ns.RefreshOptions()
+    end
 
     local now = GetServerTime()
     -- The successful cast can arrive before the client starts reporting its new cooldown.
@@ -534,7 +538,8 @@ local function ScheduleStudyRead()
     if pendingStudyRead then return end
     pendingStudyRead = C_Timer.NewTimer(0.3, function()
         pendingStudyRead = nil
-        if ReadDedicatedStudy() then RefreshCooldowns() end
+        local wasKnown = studyKnown
+        if ReadDedicatedStudy() or wasKnown ~= studyKnown then RefreshCooldowns() end
     end)
 end
 
@@ -558,8 +563,23 @@ local function ReadCooldowns()
         return
     end
 
-    if not tracker then tracker, refreshTracker = BuildProfessionCooldownTracker(ProfessionsFrame) end
-    PositionCooldownTracker(tracker, ProfessionsFrame)
+    if not tracker then
+        tracker, refreshTracker = BuildProfessionCooldownTracker(ProfessionsFrame)
+        tracker:SetMovable(true)
+        tracker:EnableMouse(true)
+        tracker:RegisterForDrag("LeftButton")
+        tracker:SetScript("OnDragStart", tracker.StartMoving)
+        local function StopDragging(self)
+            self:StopMovingOrSizing()
+            self:SetUserPlaced(false)
+        end
+        tracker:SetScript("OnDragStop", StopDragging)
+        tracker:HookScript("OnHide", StopDragging)
+    end
+    if positionTracker then
+        PositionCooldownTracker(tracker, ProfessionsFrame)
+        positionTracker = false
+    end
     tracker:Show()
     if trade.GetBaseProfessionInfo and trade.GetRecipeInfo
         and (not trade.IsTradeSkillReady or trade.IsTradeSkillReady()) then
@@ -610,6 +630,7 @@ local function ScheduleRead()
 end
 
 ns.On("TRADE_SKILL_SHOW", function()
+    if not professionOpen or not tracker or not tracker:IsShown() then positionTracker = true end
     professionOpen = true
     -- TRADE_SKILL_SHOW can arrive before Blizzard shows its frame.
     if pendingRead then pendingRead:Cancel() end
@@ -635,6 +656,7 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
             character[recipe.key] = { readyAt = now + recipe.duration, at = now }
             if recipe == dedicatedStudy then
                 studyKnown, studyCastAt = true, now
+                ns.RefreshOptions()
                 ScheduleStudyRead()
             end
             RefreshCooldowns()

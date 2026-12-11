@@ -334,6 +334,6 @@ function ns.DrawWarsongCarrierPreview(panel, inset, offset, width)
 end
 
 ns.AddSetting(setting, "Варсонг: фреймы флагоносцев", function() ns.SyncBattleTimers() end, true, "pvp", {
-    icon = 134420,
+    icon = function() return ns.GetBattlefieldCurrencyIcon(489) end,
     tooltip = "Показывает имя, класс, фракцию и здоровье флагоносцев в окне Варсонга и скрывает стандартные фреймы Blizzard.",
 })
