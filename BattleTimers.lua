@@ -86,6 +86,7 @@ local function SavePanelPosition(view)
     RestorePanelPosition(view)
 end
 
+local reportFactions = {alliance = "Alliance", horde = "Horde"}
 local forecastReports = {alliance = "Alliance victory", horde = "Horde victory", neutral = "Draw"}
 local alteracReports = {}
 -- Arathi uses a different contested icon for each side of the same base.
@@ -109,33 +110,108 @@ local function TimerReportLabel(timer)
     if timer.map == 2997 then return darkspearPoints[timer.poiID] end
 end
 
-local function PrepareTimerReport(button)
-    button:SetAttribute("macrotext", nil)
-    local timer = button:GetParent().timer
+local function TimerReportMessage(row, mouseButton)
+    if mouseButton ~= "LeftButton" or not IsShiftKeyDown() or not row:IsVisible() then return end
+    local timer = row.timer
     local label = TimerReportLabel(timer)
-    if not label or not IsShiftKeyDown() or not button:IsVisible() then return end
+    if not label then return end
     local seconds = math.ceil(timer.ends - GetTime())
     if seconds <= 0 then return end
-    if InCombatLockdown() then
-        ns.PrintCombatMessage("Отправить время можно после боя.", true)
+    local clock = ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
+    if timer.poiID then
+        local faction = reportFactions[timer.side]
+        if not faction then return end
+        return ("%s — %s — %s"):format(faction, label, clock)
+    end
+    return label .. ": " .. clock
+end
+
+local function ReportTimer(button, mouseButton)
+    local message = TimerReportMessage(button:GetParent(), mouseButton)
+    if not message then return end
+    -- Chat restrictions are independent of combat. Never queue a stale countdown.
+    if not C_ChatInfo.InChatMessagingLockdown() then
+        C_ChatInfo.SendChatMessage(message, "INSTANCE_CHAT")
         return
     end
-    button:SetAttribute("macrotext", ("/i %s: %d:%02d"):format(label, math.floor(seconds / 60), seconds % 60))
+
+    -- Leave submission to the player when Blizzard restricts addon chat.
+    local active = ChatFrameUtil.GetActiveWindow()
+    local draft = active and active:GetText()
+    if (issecretvalue and issecretvalue(draft)) or (draft and draft ~= "") then
+        ns.PrintCombatMessage("В чате уже есть текст. Отправь его или закрой строку ввода.", true)
+        return
+    end
+    ChatFrameUtil.OpenChat("/i " .. message, DEFAULT_CHAT_FRAME)
+end
+
+-- Battleground chat can stay restricted after PLAYER_REGEN_ENABLED. Outside
+-- combat let Blizzard's secure click handler send /i, just like the callouts.
+local reportLayer
+
+local function PrepareReport(button, mouseButton, down)
+    if InCombatLockdown() or down then return end
+    local message = TimerReportMessage(button.row, mouseButton)
+    button:SetAttribute("macrotext", message and "/i " .. message or nil)
+end
+
+local function ClearReport(button)
+    if not InCombatLockdown() then button:SetAttribute("macrotext", nil) end
+end
+
+local function PositionReportButtons()
+    if InCombatLockdown() then return end
+    local panel = live.panel
+    if not panel or not panel:IsVisible() or live.dragging or not IsShiftKeyDown()
+        or not C_ChatInfo.InChatMessagingLockdown() then
+        if reportLayer then reportLayer:Hide() end
+        return
+    end
+    -- Copy coordinates instead of anchoring protected buttons to moving timers.
+    if not reportLayer then
+        reportLayer = CreateFrame("Frame", nil, UIParent, "SecureHandlerBaseTemplate")
+        reportLayer:SetFrameStrata("FULLSCREEN")
+        reportLayer:SetAllPoints(UIParent)
+        reportLayer:Hide()
+        RegisterStateDriver(reportLayer, "visibility", "[combat] hide")
+    end
+    local scale = panel:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    for _, row in ipairs(live.rows) do
+        local target = row.secureReport
+        local left, top = row:GetLeft(), row:GetTop()
+        if row.report and row.report:IsVisible() and left and top then
+            if not target then
+                target = CreateFrame("Button", nil, reportLayer, "SecureActionButtonTemplate")
+                row.secureReport, target.row = target, row
+                target:EnableMouse(true)
+                target:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
+                target:SetAttribute("useOnKeyDown", false)
+                target:SetAttribute("type", "macro")
+                target:SetScript("PreClick", PrepareReport)
+                target:SetScript("PostClick", ClearReport)
+            end
+            target:SetSize(row:GetWidth() * scale, row:GetHeight() * scale)
+            target:ClearAllPoints()
+            target:SetPoint("TOPLEFT", reportLayer, "BOTTOMLEFT",
+                left * scale - (UIParent:GetLeft() or 0), top * scale - (UIParent:GetBottom() or 0))
+            target:Show()
+        elseif target then
+            target:Hide()
+        end
+    end
+    reportLayer:SetAttribute("statehidden", nil)
+    reportLayer:Show()
 end
 
 local function UpdateReportButton(row)
     local enabled = TimerReportLabel(row.timer) ~= nil
     if enabled and not row.report then
-        -- Build the instance chat command on release, outside combat.
-        local button = CreateFrame("Button", nil, row, "InsecureActionButtonTemplate")
+        local button = CreateFrame("Button", nil, row)
         row.report = button
         button:SetAllPoints()
         button:EnableMouse(true)
         button:RegisterForClicks("LeftButtonUp")
-        button:SetAttribute("useOnKeyDown", false)
-        button:SetAttribute("type", "macro")
-        button:SetScript("PreClick", PrepareTimerReport)
-        button:SetScript("PostClick", function(self) self:SetAttribute("macrotext", nil) end)
+        button:SetScript("OnClick", ReportTimer)
     end
     -- Leave the panel draggable when Shift is up, including after row reuse.
     if row.report then row.report:SetShown(enabled and IsShiftKeyDown() or false) end
@@ -266,6 +342,7 @@ local function CreateView(view)
             ns.PositionWarsongCarriers()
         end
         view.dragging = true
+        if view == live then PositionReportButtons() end
         self:StartMoving()
     end)
     panel:SetScript("OnDragStop", function()
@@ -277,6 +354,7 @@ local function CreateView(view)
     panel:HookScript("OnHide", function(self)
         view.dragging = nil
         self:StopMovingOrSizing()
+        if view == live then PositionReportButtons() end
     end)
     close:ClearAllPoints()
     close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, 0)
@@ -438,6 +516,7 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
                 local nativeDuringCombat = InCombatLockdown() and not ns.WarsongCarriersLocked()
                 panel:SetShown(ns.WarsongHasCarriers() or (nativeDuringCombat and #list > 0))
             end
+            PositionReportButtons()
         end
     end
     for _, row in ipairs(rows) do
@@ -649,7 +728,9 @@ local function VoiceProfile(create)
 end
 
 function ns.BattleVoiceAvailable(side, event, map)
-    if side == "Alliance" and (event == "attack" or event == "pointCapture") then return map == 529 end
+    if side == "Alliance" and (event == "attack" or event == "pointCapture") then
+        return map == 529 or map == 2997
+    end
     return voiceAvailability[side] and voiceAvailability[side][event] == true
 end
 
@@ -814,11 +895,7 @@ end
 -- Forever uses the same resource widget on Arathi and Darkspear. Only Arathi
 -- has independent team clocks determined by the number of controlled bases.
 local scoreWidget, arathiBaseWidget, darkspearBaseWidget = 7467, 1645, 7860
-local darkspearHordeStates = {}
-local darkspearSoundPoints = {}
-for id, name in pairs(darkspearPoints) do
-    darkspearSoundPoints[darkspearSlots.horde[id]] = name
-end
+local darkspearStates = {Alliance = {}, Horde = {}}
 local intervals = {12, 9, 6, 3, 1}
 local projections = {}
 local islandTick
@@ -867,25 +944,32 @@ local function ReadArathiCapturesForSide(side, icons, audible)
     end
 end
 
-local function ReadDarkspearSounds()
-    local bases = C_UIWidgetManager.GetDoubleStateIconRowVisualizationInfo(darkspearBaseWidget)
-    if not bases or bases.shownState == 0 or not bases.rightIcons then return end
-    local audible = MatchEngaged()
-    for slot, point in pairs(darkspearSoundPoints) do
-        local info = bases.rightIcons[slot]
+local function ReadDarkspearSide(side, icons, slots, audible)
+    if not icons then return end
+    local states = darkspearStates[side]
+    for id, slot in pairs(slots) do
+        local info = icons[slot]
         local state = info and ns.Number(info.iconState)
         if state then
-            local previous = darkspearHordeStates[slot]
-            darkspearHordeStates[slot] = state
+            local previous = states[slot]
+            states[slot] = state
             if audible and previous ~= nil then
                 if state == 1 and previous ~= 1 then
-                    PlayBattleSound("Horde", "attack", "Darkspear_Horde_Attack_" .. point)
+                    PlayBattleSound(side, "attack", "Darkspear_" .. side .. "_Attack_" .. darkspearPoints[id])
                 elseif state == 2 and previous == 1 then
-                    PlayBattleSound("Horde", "pointCapture", "Darkspear_Horde_Capture_" .. point)
+                    PlayBattleSound(side, "pointCapture", "Darkspear_" .. side .. "_Capture_" .. darkspearPoints[id])
                 end
             end
         end
     end
+end
+
+local function ReadDarkspearSounds()
+    local bases = C_UIWidgetManager.GetDoubleStateIconRowVisualizationInfo(darkspearBaseWidget)
+    if not bases or bases.shownState == 0 then return end
+    local audible = MatchEngaged()
+    ReadDarkspearSide("Alliance", bases.leftIcons, darkspearSlots.alliance, audible)
+    ReadDarkspearSide("Horde", bases.rightIcons, darkspearSlots.horde, audible)
 end
 
 local function Captured(icons)
@@ -1015,7 +1099,8 @@ local function Stop()
     wipe(arathiStates.Alliance)
     wipe(arathiStates.Horde)
     wipe(arathiAllianceSlots)
-    wipe(darkspearHordeStates)
+    wipe(darkspearStates.Alliance)
+    wipe(darkspearStates.Horde)
     wipe(destroyedTowers)
     live.towers = nil
     islandTick = nil
@@ -1068,6 +1153,7 @@ events:SetScript("OnEvent", function(_, event, arg)
     if event == "MODIFIER_STATE_CHANGED" then
         if arg == "LSHIFT" or arg == "RSHIFT" then
             for _, row in ipairs(live.rows) do UpdateReportButton(row) end
+            PositionReportButtons()
         end
     elseif event == "AREA_POIS_UPDATED" then
         ReadObjectives()
@@ -1141,5 +1227,5 @@ ns.On("PLAYER_LEAVING_WORLD", ResetStartSound)
 ns.On("PVP_MATCH_COMPLETE", Stop)
 ns.On("PVP_MATCH_COMPLETE", CancelStartSound)
 ns.AddSetting("battleTimers", "Таймеры поля боя", ns.SyncBattleTimers, false, "pvp", {
-    icon = 136106, tooltip = "Показывает отсчёт до старта и таймеры целей поля боя. Окно можно перетащить мышью. Стрелки в окне меняют масштаб.\nShift + ЛКМ по таймеру вне боя отправляет название и оставшееся время на английском в чат поля боя (/i).",
+    icon = 136106, tooltip = "Показывает отсчёт до старта и таймеры целей поля боя. Окно можно перетащить мышью. Стрелки в окне меняют масштаб.\nShift + ЛКМ по таймеру отправляет название и время на английском в чат поля боя (/i). В бою игра может потребовать подтверждение через Enter.",
 })

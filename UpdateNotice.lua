@@ -2,9 +2,9 @@ local _, ns = ...
 local feature = "updateNotice"
 
 -- Use the release version as the ID and leave sections empty for a release without news.
-local announcementID = "0.8.0"
+local announcementID = "0.8.1"
 local sections = {
-    { title = "", text = "Доступны анонсы в чат на Полях боя через SHIFT + ЛКМ" },
+    { title = "", text = "Исправлена отправка анонсов на полях боя через SHIFT + ЛКМ. Теперь при захвате точки в чате указана атакующая фракция.\n\nДаркспир полностью озвучен для обеих фракций." },
 }
 local window, checked
 local function VisibleSections()
