@@ -180,7 +180,7 @@ local function UpdateKilledBosses()
 end
 
 local function ScheduleRefresh()
-    if refreshPending then return end
+    if refreshPending or (not currentDungeon and not ns.Enabled(windowFeature)) then return end
     refreshPending = true
     C_Timer.After(0.4, Refresh)
 end
