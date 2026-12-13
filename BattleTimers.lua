@@ -86,6 +86,61 @@ local function SavePanelPosition(view)
     RestorePanelPosition(view)
 end
 
+local forecastReports = {alliance = "Alliance victory", horde = "Horde victory", neutral = "Draw"}
+local alteracReports = {}
+-- Arathi uses a different contested icon for each side of the same base.
+local arathiReports = {
+    [17] = "Gold Mine", [19] = "Gold Mine",
+    [22] = "Lumber Mill", [24] = "Lumber Mill",
+    [27] = "Blacksmith", [29] = "Blacksmith",
+    [32] = "Farm", [34] = "Farm",
+    [37] = "Stables", [39] = "Stables",
+}
+local darkspearPoints = {[8771] = "Ruins", [8768] = "Camp", [8772] = "Tower", [8773] = "Cove"}
+
+local function TimerReportLabel(timer)
+    if not timer or not timer.ends then return end
+    if timer.key == "start" then return "Match start" end
+    if timer.key == "flag" then return "Flag respawn" end
+    if timer.key == "score" then return forecastReports[timer.side] end
+    -- Never send the localized map label to instance chat.
+    if timer.map == 30 then return alteracReports[timer.poiID] end
+    if timer.map == 529 then return arathiReports[timer.poiIcon] end
+    if timer.map == 2997 then return darkspearPoints[timer.poiID] end
+end
+
+local function PrepareTimerReport(button)
+    button:SetAttribute("macrotext", nil)
+    local timer = button:GetParent().timer
+    local label = TimerReportLabel(timer)
+    if not label or not IsShiftKeyDown() or not button:IsVisible() then return end
+    local seconds = math.ceil(timer.ends - GetTime())
+    if seconds <= 0 then return end
+    if InCombatLockdown() then
+        ns.PrintCombatMessage("Отправить время можно после боя.", true)
+        return
+    end
+    button:SetAttribute("macrotext", ("/i %s: %d:%02d"):format(label, math.floor(seconds / 60), seconds % 60))
+end
+
+local function UpdateReportButton(row)
+    local enabled = TimerReportLabel(row.timer) ~= nil
+    if enabled and not row.report then
+        -- Build the instance chat command on release, outside combat.
+        local button = CreateFrame("Button", nil, row, "InsecureActionButtonTemplate")
+        row.report = button
+        button:SetAllPoints()
+        button:EnableMouse(true)
+        button:RegisterForClicks("LeftButtonUp")
+        button:SetAttribute("useOnKeyDown", false)
+        button:SetAttribute("type", "macro")
+        button:SetScript("PreClick", PrepareTimerReport)
+        button:SetScript("PostClick", function(self) self:SetAttribute("macrotext", nil) end)
+    end
+    -- Leave the panel draggable when Shift is up, including after row reuse.
+    if row.report then row.report:SetShown(enabled and IsShiftKeyDown() or false) end
+end
+
 local function GetRow(view, index)
     if view.rows[index] then return view.rows[index] end
     local row = CreateFrame("StatusBar", nil, view.panel)
@@ -354,6 +409,7 @@ local function DrawView(view, list, now, layoutChanged, callouts, carriers)
                     count = count + 1
                     local row = GetRow(view, count)
                     row.timer = timer
+                    if view == live then UpdateReportButton(row) end
                     row:SetPoint("TOPLEFT", panel, "TOPLEFT", sideInset, -top)
                     row:SetWidth(width - 2 * sideInset)
                     row.clock:SetWidth(timer.ends and clockWidth or 1)
@@ -682,14 +738,39 @@ local function UpdateObjective(poi, id, now, duration)
 end
 
 local destroyedTowerSides, contestedTowerSides = {}, {}
+-- Map 30: destroyed ID followed by the two contested IDs and the English name.
 for side, towers in pairs({
-    alliance = {{1352, 1353, 1354}, {1355, 1356, 1357}, {1380, 1381, 1382}, {1389, 1390, 1391}},
-    horde = {{1377, 1378, 1379}, {1405, 1406, 1407}, {1528, 1529, 1530}, {1362, 1363, 1364}},
+    alliance = {
+        {1352, 1353, 1354, "Dun Baldar North Bunker"},
+        {1355, 1356, 1357, "Dun Baldar South Bunker"},
+        {1380, 1381, 1382, "Icewing Bunker"},
+        {1389, 1390, 1391, "Stonehearth Bunker"},
+    },
+    horde = {
+        {1377, 1378, 1379, "Iceblood Tower"},
+        {1405, 1406, 1407, "Tower Point"},
+        {1528, 1529, 1530, "West Frostwolf Tower"},
+        {1362, 1363, 1364, "East Frostwolf Tower"},
+    },
 }) do
-    for _, ids in ipairs(towers) do
-        destroyedTowerSides[ids[1]] = side
-        contestedTowerSides[ids[2]], contestedTowerSides[ids[3]] = side, side
+    for _, tower in ipairs(towers) do
+        local destroyed, first, second, name = unpack(tower)
+        destroyedTowerSides[destroyed] = side
+        contestedTowerSides[first], contestedTowerSides[second] = side, side
+        alteracReports[first], alteracReports[second] = name, name
     end
+end
+for _, graveyard in ipairs({
+    {1396, 1397, "Stormpike Aid Station"},
+    {1399, 1400, "Stormpike Graveyard"},
+    {1393, 1394, "Stonehearth Graveyard"},
+    {1387, 1388, "Snowfall Graveyard"},
+    {1375, 1376, "Iceblood Graveyard"},
+    {1369, 1370, "Frostwolf Graveyard"},
+    {1372, 1373, "Frostwolf Relief Hut"},
+}) do
+    local first, second, name = unpack(graveyard)
+    alteracReports[first], alteracReports[second] = name, name
 end
 local intactTowerSides = {[11] = "alliance", [10] = "horde"}
 local destroyedTowers = {}
@@ -734,12 +815,10 @@ end
 -- has independent team clocks determined by the number of controlled bases.
 local scoreWidget, arathiBaseWidget, darkspearBaseWidget = 7467, 1645, 7860
 local darkspearHordeStates = {}
-local darkspearSoundPoints = {
-    [darkspearSlots.horde[8768]] = "Camp",
-    [darkspearSlots.horde[8771]] = "Ruins",
-    [darkspearSlots.horde[8772]] = "Tower",
-    [darkspearSlots.horde[8773]] = "Cove",
-}
+local darkspearSoundPoints = {}
+for id, name in pairs(darkspearPoints) do
+    darkspearSoundPoints[darkspearSlots.horde[id]] = name
+end
 local intervals = {12, 9, 6, 3, 1}
 local projections = {}
 local islandTick
@@ -966,6 +1045,7 @@ function ns.SyncBattleTimers()
     end
     Stop()
     instance = map
+    events:RegisterEvent("MODIFIER_STATE_CHANGED")
     if map == 30 then live.towers = {} end
     if captureSeconds[map] then
         events:RegisterEvent("AREA_POIS_UPDATED")
@@ -985,7 +1065,11 @@ function ns.SyncBattleTimers()
 end
 
 events:SetScript("OnEvent", function(_, event, arg)
-    if event == "AREA_POIS_UPDATED" then
+    if event == "MODIFIER_STATE_CHANGED" then
+        if arg == "LSHIFT" or arg == "RSHIFT" then
+            for _, row in ipairs(live.rows) do UpdateReportButton(row) end
+        end
+    elseif event == "AREA_POIS_UPDATED" then
         ReadObjectives()
     elseif event == "UPDATE_ALL_UI_WIDGETS" or (event == "UPDATE_UI_WIDGET" and arg) then
         local widgetID = arg and arg.widgetID
@@ -1057,5 +1141,5 @@ ns.On("PLAYER_LEAVING_WORLD", ResetStartSound)
 ns.On("PVP_MATCH_COMPLETE", Stop)
 ns.On("PVP_MATCH_COMPLETE", CancelStartSound)
 ns.AddSetting("battleTimers", "Таймеры поля боя", ns.SyncBattleTimers, false, "pvp", {
-    icon = 136106, tooltip = "Показывает отсчёт до старта и таймеры целей поля боя. Окно можно перетащить мышью. Стрелки в окне меняют масштаб.",
+    icon = 136106, tooltip = "Показывает отсчёт до старта и таймеры целей поля боя. Окно можно перетащить мышью. Стрелки в окне меняют масштаб.\nShift + ЛКМ по таймеру вне боя отправляет название и оставшееся время на английском в чат поля боя (/i).",
 })

@@ -16,10 +16,10 @@ local fields = {
         feature = "darkspearCalloutButtons", title = "Анонсы Чёрного Копья",
         -- The point order follows slots 2–5 of the Alliance half of widget 7860.
         points = {
-            { code = "ruins", label = "ruins", atlas = "di_capPts-leftIcon2-state1" },
-            { code = "camp", label = "camp", atlas = "di_capPts-leftIcon3-state1" },
-            { code = "tower", label = "tower", atlas = "di_capPts-leftIcon4-state1" },
-            { code = "cove", label = "cove", atlas = "di_capPts-leftIcon5-state1" },
+            { code = "Ruins", label = "Ruins", atlas = "di_capPts-leftIcon2-state1" },
+            { code = "Camp", label = "Camp", atlas = "di_capPts-leftIcon3-state1" },
+            { code = "Tower", label = "Tower", atlas = "di_capPts-leftIcon4-state1" },
+            { code = "Cove", label = "Cove", atlas = "di_capPts-leftIcon5-state1" },
         },
     },
 }
