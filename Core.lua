@@ -232,8 +232,9 @@ function ns.ToggleOptions(tab)
     end
     panel = panel or ns.BuildOptions(settings, extraOptions)
     if tab then
-        panel:SelectTab(tab)
+        panel:SelectTab(tab == "ellesmere" and "general" or tab)
         panel:Show()
+        if tab == "ellesmere" and panel.ScrollToEllesmere then panel:ScrollToEllesmere() end
     else
         panel:SetShown(not panel:IsShown())
     end
@@ -277,7 +278,7 @@ local minimapWindows = {
     { key = "lootTests", title = "Тестовые окна", handler = "OpenLootTests" },
 }
 
-function ns.GetMinimapActions()
+function ns.GetMinimapActions(includeLegacy)
     local actions = {
         { key = "none", title = "Не назначено" },
         { key = "settings", title = "Настройки", run = ns.ToggleOptions },
@@ -286,6 +287,10 @@ function ns.GetMinimapActions()
         local key = tab.key
         actions[#actions + 1] = { key = "tab:" .. key, title = tab.title,
             run = ns.IsOptionsTabEnabled(tab) and function() ns.ToggleOptions(key) end or nil }
+    end
+    if includeLegacy then
+        actions[#actions + 1] = { key = "tab:ellesmere", title = "Импорт EllesmereUI",
+            run = function() ns.ToggleOptions("ellesmere") end }
     end
     for _, window in ipairs(minimapWindows) do
         local run = ns[window.handler]
@@ -319,7 +324,7 @@ end
 
 local function MinimapActionMap()
     local map = {}
-    for _, action in ipairs(ns.GetMinimapActions()) do map[action.key] = action end
+    for _, action in ipairs(ns.GetMinimapActions(true)) do map[action.key] = action end
     return map
 end
 

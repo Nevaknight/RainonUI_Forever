@@ -175,6 +175,15 @@ local function MakeTab(window, entry)
     selected:SetBlendMode("ADD")
     tab.Selected = selected
 
+    local borderWidth, borderHeight = border:GetSize()
+    function tab:SetLayoutWidth(width)
+        self:SetWidth(width)
+        local artScale = width / 44
+        icon:SetSize(32 * artScale, 32 * artScale)
+        border:SetSize(borderWidth * artScale, borderHeight * artScale)
+        selected:SetSize(42 * artScale, 42 * artScale)
+    end
+
     tab:SetScript("OnClick", function()
         PlaySound(SOUNDKIT.IG_ABILITY_PAGE_TURN)
         window:SelectTab(entry.key)
@@ -221,7 +230,7 @@ local function BuildMinimapBindings(content, y)
     local dropdowns = {}
     local function UpdateLabel(dropdown, key)
         local chosen = ns.GetMinimapBinding(key)
-        for _, action in ipairs(ns.GetMinimapActions()) do
+        for _, action in ipairs(ns.GetMinimapActions(true)) do
             if action.key == chosen then
                 dropdown:OverrideText(action.title)
                 return
@@ -252,7 +261,7 @@ local function BuildMinimapBindings(content, y)
         UpdateLabel(dropdown, key)
         y = y - 31
     end
-    content:SetHeight(-y + 6)
+    return y
 end
 
 function ns.BuildBattleVoiceOptions(page, bookText, y)
@@ -893,6 +902,7 @@ function ns.BuildOptions(settings, extraOptions)
         end
         local step = #visibleTabs > 1 and math.min(47, (window:GetWidth() - 125) / (#visibleTabs - 1)) or 47
         for slot, tab in ipairs(visibleTabs) do
+            tab:SetLayoutWidth(math.min(44, step))
             tab:ClearAllPoints()
             tab:SetPoint("TOPLEFT", 73 + (slot - 1) * step, -37)
         end
@@ -1089,7 +1099,19 @@ function ns.BuildOptions(settings, extraOptions)
     for _, build in ipairs(extraOptions) do
         generalY = generalY - build(generalContent, generalY, ink)
     end
-    BuildMinimapBindings(generalContent, generalY)
+    generalY = BuildMinimapBindings(generalContent, generalY)
+    if ns.BuildEllesmereImport then
+        local ellesmereY = generalY - 12
+        local heading = BookText(generalContent, "SystemFont_Large", "EllesmereUI")
+        heading:SetPoint("TOPLEFT", 0, ellesmereY)
+        generalY = ns.BuildEllesmereImport(generalContent, pagesByKey.general, BookText, ellesmereY - 26)
+        function window:ScrollToEllesmere()
+            local scroll = generalContent:GetParent()
+            scroll:UpdateScrollChildRect()
+            scroll:SetVerticalScroll(math.min(-ellesmereY, scroll:GetVerticalScrollRange()))
+        end
+    end
+    generalContent:SetHeight(-generalY + 6)
 
     window:HookScript("OnShow", Refresh)
     RefreshTabs()

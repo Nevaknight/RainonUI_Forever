@@ -2,7 +2,7 @@
 ## Title: RainonUI_Forever
 ## Notes: RainonUI для World of Warcraft: Forever
 ## Author: Rainon
-## Version: 0.8.1
+## Version: 0.9.0
 ## IconTexture: Interface\AddOns\RainonUI_Forever\Media\logo
 ## SavedVariables: RainonUIForeverDB
 ## OptionalDeps: Auctionator, Baganator, EllesmereUI, ForeverDungeonJournal, Questie, Syndicator
@@ -30,6 +30,9 @@ QuestReminders.xml
 QuestReminders.lua
 Professions.lua
 Activity.lua
+Reputation.lua
+EllesmereProfile.lua
+Ellesmere.lua
 ArathiCallouts.lua
 WarsongCarriers.lua
 BattleTimers.lua

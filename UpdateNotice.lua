@@ -2,9 +2,9 @@ local _, ns = ...
 local feature = "updateNotice"
 
 -- Use the release version as the ID and leave sections empty for a release without news.
-local announcementID = "0.8.1"
+local announcementID = "0.9.0"
 local sections = {
-    { title = "", text = "Исправлена отправка анонсов на полях боя через SHIFT + ЛКМ. Теперь при захвате точки в чате указана атакующая фракция.\n\nДаркспир полностью озвучен для обеих фракций." },
+    { title = "", text = "Теперь рядом с окном персонажа можно отслеживать до семи репутаций. В разделе „Общие“ появился импорт профиля RAINON_FOREVER для EllesmereUI." },
 }
 local window, checked
 local function VisibleSections()

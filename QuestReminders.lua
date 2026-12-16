@@ -330,9 +330,22 @@ local function CreateDungeonRow(parent)
     return row
 end
 
+local function BorderHeight(top, bottom)
+    if not top or not bottom then return 0 end
+    local _, _, _, _, topOffset = top:GetPoint()
+    local _, _, _, _, bottomOffset = bottom:GetPoint()
+    return top:GetHeight() + bottom:GetHeight() - (topOffset or 0) + (bottomOffset or 0) + 1
+end
+
 local function CreateReminder()
     local heading = russian and "Недельные задания" or "Weekly Quests"
-    local window, close = ns.CreateLootPanel("RainonUIForeverQuestReminder", heading, 310, 108)
+    local availableHeight = 108
+    local window, close = ns.CreateLootPanel("RainonUIForeverQuestReminder", heading, 310, availableHeight)
+    local border = window.NineSlice
+    -- Leave room between the fixed corners for the side edges.
+    local minHeight = border and math.max(
+        BorderHeight(border.TopLeftCorner, border.BottomLeftCorner),
+        BorderHeight(border.TopRightCorner, border.BottomRightCorner)) or 0
     local function PositionWindow()
         local position = ns.db.pixWeeklyReminderPosition
         window:ClearAllPoints()
@@ -389,8 +402,9 @@ local function CreateReminder()
         preview = objectives ~= nil
         mapButton:SetShown(not quest)
         local remaining = {}
+        local panelHeight = availableHeight
         if quest then
-            local title = C_QuestLog.GetTitleForQuestID(state)
+            local title = not preview and C_QuestLog.GetTitleForQuestID(state)
             message:SetText(title and title ~= "" and title or quest.title[locale])
             if not readyToTurnIn then
                 remaining = RemainingDungeons(quest.destinations, objectives or C_QuestLog.GetQuestObjectives(state) or {})
@@ -408,12 +422,12 @@ local function CreateReminder()
                 contentHeight = contentHeight + height
             end
             if #remaining == 0 then contentHeight = turnIn:GetStringHeight() end
-            self:SetHeight(36 + message:GetStringHeight() + 8 + contentHeight + 16)
+            panelHeight = 36 + message:GetStringHeight() + 8 + contentHeight + 16
         else
             message:SetText(russian and ("Возьми недельное задание у " .. pix.name .. ".")
                 or ("Pick up the weekly quest from " .. pix.englishName .. "."))
-            self:SetHeight(108)
         end
+        self:SetHeight(math.max(panelHeight, minHeight))
         turnIn:SetShown(quest ~= nil and #remaining == 0)
         for index = #remaining + 1, #rows do rows[index]:Hide() end
         self:Show()
@@ -443,8 +457,8 @@ local function GetWeeklyState(guid)
     return GetActiveWeeklyQuest() or "available"
 end
 
-local function CanCheckWeeklyQuests()
-    return enteredWorld and ns.Enabled("questReminders") and UnitLevel("player") == 60
+local function CanCheckWeeklyQuests(level)
+    return enteredWorld and ns.Enabled("questReminders") and (level or UnitLevel("player")) == 60
 end
 
 local function HideWeeklyDuringPlay()
@@ -453,7 +467,7 @@ local function HideWeeklyDuringPlay()
 end
 
 local function RefreshReminder()
-    if not CanCheckWeeklyQuests() then
+    if not CanCheckWeeklyQuests() or HideWeeklyDuringPlay() then
         if reminder and not preview then reminder:Hide() end
         return
     end
@@ -476,15 +490,15 @@ local function RefreshReminder()
         dismissed = false
     end
     if preview then return end
-    if state and not dismissed and not HideWeeklyDuringPlay() then
+    if state and not dismissed then
         ns.GetWeeklyQuestReminder():ShowQuestReminder(state, readyToTurnIn)
     elseif reminder then
         reminder:Hide()
     end
 end
 
-local function ScheduleReminderRefresh()
-    if refreshScheduled or not CanCheckWeeklyQuests() then return end
+local function ScheduleReminderRefresh(level)
+    if refreshScheduled or not CanCheckWeeklyQuests(level) or HideWeeklyDuringPlay() then return end
     refreshScheduled = true
     C_Timer.After(0.5, function()
         refreshScheduled = false
@@ -506,11 +520,9 @@ ns.On("PLAYER_REGEN_DISABLED", function()
     if reminder and not preview then reminder:Hide() end
 end)
 ns.On("PLAYER_REGEN_ENABLED", RefreshReminder)
-ns.On("QUEST_LOG_UPDATE", ScheduleReminderRefresh)
+ns.On("QUEST_LOG_UPDATE", function() ScheduleReminderRefresh() end)
 ns.On("PLAYER_LEVEL_UP", function(level)
-    if level == 60 and enteredWorld and ns.Enabled("questReminders") then
-        C_Timer.After(0.5, RefreshReminder)
-    end
+    if level == 60 then ScheduleReminderRefresh(level) end
 end)
 ns.On("QUEST_WATCH_UPDATE", function(questID)
     if weeklyQuests[ns.Number(questID)] then ScheduleReminderRefresh() end

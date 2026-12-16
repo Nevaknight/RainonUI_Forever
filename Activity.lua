@@ -1382,6 +1382,7 @@ local function BuildRankPanel(window)
         {"Поле боя", 196}, {"Очки за победу", 103}, {"Очки за поражение", 122},
         {"Побед до ранга", 106}, {"Поражений до ранга", 134},
     }
+    local alteracRow = #rankMaps + 1
     local tipCells = {}
     for line = 1, #rankMaps do tipCells[line] = {} end
     for index, column in ipairs(columns) do
@@ -1389,7 +1390,7 @@ local function BuildRankPanel(window)
         if index > 1 then
             local divider = estimateTip:CreateTexture(nil, "ARTWORK")
             divider:SetPoint("TOPLEFT", x, tableY)
-            divider:SetSize(1, tableRowHeight * (#rankMaps + 1))
+            divider:SetSize(1, tableRowHeight * (index == 2 and alteracRow + 1 or alteracRow))
             divider:SetColorTexture(0.73, 0.61, 0.43, 0.42)
         end
         for line = 0, #rankMaps do
@@ -1408,13 +1409,27 @@ local function BuildRankPanel(window)
         end
         x = x + width
     end
-    for line = 1, #rankMaps do
+    for line = 1, alteracRow do
         local divider = estimateTip:CreateTexture(nil, "ARTWORK")
         divider:SetPoint("TOPLEFT", 10, tableY - line * tableRowHeight)
         divider:SetSize(x - 10, 1)
         divider:SetColorTexture(0.73, 0.61, 0.43, 0.28)
     end
-    estimateTip:SetSize(x + 10, -tableY + tableRowHeight * (#rankMaps + 1) + 9)
+    local firstColumnWidth = columns[1][2]
+    local alteracY = tableY - alteracRow * tableRowHeight
+    local alteracName = JournalText(estimateTip, 12, 0.93, 0.87, 0.76)
+    alteracName:SetPoint("TOPLEFT", 14, alteracY)
+    alteracName:SetSize(firstColumnWidth - 8, tableRowHeight)
+    alteracName:SetJustifyH("LEFT")
+    alteracName:SetJustifyV("MIDDLE")
+    alteracName:SetText(battlefields[30].name)
+    local alteracNote = JournalText(estimateTip, 12, 0.93, 0.87, 0.76)
+    alteracNote:SetPoint("TOPLEFT", 14 + firstColumnWidth, alteracY)
+    alteracNote:SetSize(x - 18 - firstColumnWidth, tableRowHeight)
+    alteracNote:SetJustifyH("CENTER")
+    alteracNote:SetJustifyV("MIDDLE")
+    alteracNote:SetText("За это поле боя не начисляют очки ранга.")
+    estimateTip:SetSize(x + 10, -tableY + tableRowHeight * (alteracRow + 1) + 9)
 
     local sortedEstimates, targetRank
     local function ShowEstimates()
@@ -1428,10 +1443,10 @@ local function BuildRankPanel(window)
             else
                 cells[1]:SetTextColor(0.93, 0.87, 0.76)
             end
-            cells[2]:SetText(counts.winRate and ("+" .. counts.winRate) or "—")
-            cells[3]:SetText(counts.lossRate and ("+" .. counts.lossRate) or "—")
-            cells[4]:SetText(counts.win and Points(counts.win) or "—")
-            cells[5]:SetText(counts.loss and Points(counts.loss) or "—")
+            cells[2]:SetText(counts.winRate and ("+" .. counts.winRate) or "-")
+            cells[3]:SetText(counts.lossRate and ("+" .. counts.lossRate) or "-")
+            cells[4]:SetText(counts.win and Points(counts.win) or "-")
+            cells[5]:SetText(counts.loss and Points(counts.loss) or "-")
         end
         estimateTip:Show()
     end
@@ -1589,7 +1604,7 @@ local function BuildRankPanel(window)
         sortedEstimates, targetRank = EstimateMatches(estimateProgress, holidays), estimateProgress.capRank
         local best = sortedEstimates[1]
         estimates:SetFormattedText("Побед %s   /   Поражений %s",
-            best.win and Points(best.win) or "—", best.loss and Points(best.loss) or "—")
+            best.win and Points(best.win) or "-", best.loss and Points(best.loss) or "-")
         estimateHover:Show()
         if estimateTip:IsShown() then ShowEstimates() end
     end
